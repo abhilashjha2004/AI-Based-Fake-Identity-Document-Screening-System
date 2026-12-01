@@ -1,242 +1,265 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import FilterBar from '../components/history/FilterBar';
-import HistoryTable from '../components/history/HistoryTable';
-import HistoryDetailModal from '../components/history/HistoryDetailModal';
-import { documentService } from '../services/documentService';
-import { History, ShieldCheck, AlertOctagon, AlertTriangle, UploadCloud, RotateCcw } from 'lucide-react';
+import React, { useState, useMemo, useEffect } from 'react';
+import { Download, Plus, LogIn, RefreshCw } from 'lucide-react';
+import PageHeader from '../components/common/PageHeader';
+import FilterBar from '../components/common/FilterBar';
+import EmptyState from '../components/common/EmptyState';
+import ErrorState from '../components/common/ErrorState';
+import VerificationTable from '../components/history/VerificationTable';
+import ConfirmationDialog from '../components/common/ConfirmationDialog';
+import { useAuth } from '../store/AuthContext';
+import { useApp } from '../store/AppContext';
 import { useToast } from '../components/common/Toast';
+import { documentService } from '../services/documentService';
+import {
+  resolveVerificationStatus,
+  resolveRiskLevel,
+  downloadCSVReport,
+} from '../utils/formatters';
 
-export default function HistoryPage({ onNavigate }) {
-  const [filters, setFilters] = useState({
-    search: '',
-    docType: 'all',
-    verdict: 'all',
-    dateRange: 'all',
-    sortBy: 'newest',
-  });
+const PAGE_SIZE = 10;
 
-  const [records, setRecords] = useState([]);
-  const [selectedRecord, setSelectedRecord] = useState(null);
+export default function HistoryPage({ initialSearch = '', onNavigate, onOpenResult }) {
+  const { isAuthenticated, user, openAuthModal } = useAuth();
+  const { records, isLoadingRecords, recordsError, fetchRecords, logSessionEvent } = useApp();
   const { showToast } = useToast();
 
-  const loadRecords = () => {
-    const data = documentService.getHistory(filters);
-    setRecords(data);
-  };
+  const [filters, setFilters] = useState({
+    search: initialSearch,
+    docType: 'all',
+    status: 'all',
+    risk: 'all',
+    dateRange: 'all',
+  });
+  const [sortField, setSortField] = useState('created_at');
+  const [sortDirection, setSortDirection] = useState('desc');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   useEffect(() => {
-    loadRecords();
-  }, [filters]);
+    if (initialSearch) {
+      setFilters((prev) => ({ ...prev, search: initialSearch }));
+      setCurrentPage(1);
+    }
+  }, [initialSearch]);
 
-  const handleFilterChange = (key, val) => {
-    setFilters((prev) => ({ ...prev, [key]: val }));
-  };
+  const filteredRecords = useMemo(() => {
+    const q = filters.search.trim().toLowerCase();
+    const daysNum = filters.dateRange !== 'all' ? Number(filters.dateRange) : null;
+    const cutoff = daysNum ? Date.now() - daysNum * 24 * 60 * 60 * 1000 : null;
 
-  const handleResetFilters = () => {
-    setFilters({
-      search: '',
-      docType: 'all',
-      verdict: 'all',
-      dateRange: 'all',
-      sortBy: 'newest',
+    const list = records.filter((rec) => {
+      if (q) {
+        const matchId = String(rec.id || '').toLowerCase().includes(q);
+        const matchDocId = String(rec.document_id || '').toLowerCase().includes(q);
+        const matchType = String(rec.document_type || '').toLowerCase().includes(q);
+        const matchFile = String(rec.original_filename || '').toLowerCase().includes(q);
+        if (!matchId && !matchDocId && !matchType && !matchFile) return false;
+      }
+      if (filters.docType !== 'all' && rec.document_type !== filters.docType) return false;
+      if (filters.status !== 'all' && resolveVerificationStatus(rec) !== filters.status) {
+        return false;
+      }
+      if (filters.risk !== 'all' && resolveRiskLevel(rec) !== filters.risk) return false;
+      if (cutoff) {
+        const t = new Date(rec.created_at).getTime();
+        if (Number.isNaN(t) || t < cutoff) return false;
+      }
+      return true;
     });
+
+    return [...list].sort((a, b) => {
+      let cmp = 0;
+      if (sortField === 'created_at') {
+        cmp = new Date(a.created_at || 0) - new Date(b.created_at || 0);
+      } else if (sortField === 'risk') {
+        cmp = (a.forgery_score ?? -1) - (b.forgery_score ?? -1);
+      } else if (sortField === 'status') {
+        cmp = resolveVerificationStatus(a).localeCompare(resolveVerificationStatus(b));
+      } else {
+        cmp = String(a[sortField] || '').localeCompare(String(b[sortField] || ''));
+      }
+      return sortDirection === 'asc' ? cmp : -cmp;
+    });
+  }, [records, filters, sortField, sortDirection]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredRecords.length / PAGE_SIZE));
+  const pagedRecords = filteredRecords.slice(
+    (currentPage - 1) * PAGE_SIZE,
+    currentPage * PAGE_SIZE
+  );
+
+  const handleSortChange = (field) => {
+    if (sortField === field) {
+      setSortDirection((d) => (d === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortField(field);
+      setSortDirection('desc');
+    }
+    setCurrentPage(1);
   };
 
-  const handleExportCSV = () => {
-    documentService.exportToCSV(records);
+  const handleExport = () => {
+    if (filteredRecords.length === 0) return;
+    downloadCSVReport(filteredRecords, 'verifai_verification_history');
+    logSessionEvent(
+      'Report Downloaded',
+      'Bulk Export',
+      `Exported ${filteredRecords.length} history record(s) to CSV`
+    );
     showToast({
       type: 'success',
-      title: 'Export Complete',
-      message: `Exported ${records.length} records to CSV format.`,
+      title: 'History Exported',
+      message: `Exported ${filteredRecords.length} record(s) with masked sensitive fields.`,
     });
   };
 
-  const handleResetToDefaults = () => {
-    if (window.confirm('Reset audit log to original sample dataset?')) {
-      documentService.resetToDefaults();
-      loadRecords();
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setIsDeleting(true);
+    try {
+      await documentService.deleteDocument(deleteTarget.document_id || deleteTarget.id);
+      logSessionEvent('Document Deleted', deleteTarget.id, `Deleted ${deleteTarget.original_filename || deleteTarget.id}`);
       showToast({
         type: 'info',
-        title: 'Audit Log Reset',
-        message: 'Reset to default Indian identity document screening dataset.',
+        title: 'Record Deleted',
+        message: 'Document and associated screening record deleted.',
       });
+      setDeleteTarget(null);
+      await fetchRecords();
+    } catch (err) {
+      showToast({
+        type: 'error',
+        title: 'Delete Failed',
+        message: err.message || 'Unable to delete document.',
+      });
+    } finally {
+      setIsDeleting(false);
     }
   };
 
-  // Summary Metrics
-  const metrics = useMemo(() => {
-    const all = documentService.history || [];
-    const authentic = all.filter((r) => r.verdict === 'authentic').length;
-    const fake = all.filter((r) => r.verdict === 'fake').length;
-    const suspicious = all.filter((r) => r.verdict === 'suspicious').length;
-    return { total: all.length, authentic, fake, suspicious };
-  }, [records]);
-
   return (
-    <div style={pageContainerStyle}>
-      <div className="container">
-        {/* Page Header */}
-        <div style={headerStyle}>
-          <div>
-            <div className="badge badge-glow" style={badgeStyle}>
-              <History size={14} color="var(--primary)" />
-              <span>CRYPTOGRAPHIC AUDIT LOGS</span>
-            </div>
-            <h1 style={titleStyle}>
-              Screening <span className="text-gradient">Audit History</span>
-            </h1>
-            <p style={subtitleStyle}>
-              Search, filter, and audit all identity documents processed through the AI screening pipeline.
-            </p>
-          </div>
-
-          <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap' }}>
+    <div>
+      <PageHeader
+        title="Verification History"
+        subtitle={`Review uploaded documents and screening records${user?.email ? ` for ${user.email}` : ''}.`}
+        actions={
+          <>
             <button
-              className="btn btn-secondary btn-sm"
-              onClick={handleResetToDefaults}
-              title="Reset mock records"
-              style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}
+              type="button"
+              className="btn btn-secondary"
+              onClick={fetchRecords}
+              disabled={!isAuthenticated || isLoadingRecords}
             >
-              <RotateCcw size={14} />
-              <span>Reload Defaults</span>
+              <RefreshCw size={14} className={isLoadingRecords ? 'animate-spin' : undefined} />
+              <span>Refresh</span>
             </button>
 
             <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={handleExport}
+              disabled={filteredRecords.length === 0}
+              title="Export visible records to CSV"
+            >
+              <Download size={14} />
+              <span>Export CSV</span>
+            </button>
+
+            <button
+              type="button"
               className="btn btn-primary"
-              onClick={() => onNavigate('upload')}
-              style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}
+              onClick={() => onNavigate('verify')}
             >
-              <UploadCloud size={16} />
-              <span>Screen New Document</span>
+              <Plus size={14} />
+              <span>+ New Verification</span>
             </button>
-          </div>
-        </div>
+          </>
+        }
+      />
 
-        {/* Aggregate Stats Cards Row */}
-        <div className="grid-4" style={{ marginBottom: '1.75rem' }}>
-          <div className="card" style={statCardStyle}>
-            <div style={statTopRow}>
-              <span style={statCardLabel}>TOTAL SCREENED</span>
-              <History size={16} color="var(--primary)" />
-            </div>
-            <span className="font-mono" style={{ fontSize: '1.75rem', fontWeight: 800, color: '#fff' }}>
-              {metrics.total}
-            </span>
-          </div>
-
-          <div className="card" style={statCardStyle}>
-            <div style={statTopRow}>
-              <span style={statCardLabel}>VERIFIED AUTHENTIC</span>
-              <ShieldCheck size={16} color="var(--color-authentic)" />
-            </div>
-            <span className="font-mono" style={{ fontSize: '1.75rem', fontWeight: 800, color: 'var(--color-authentic)' }}>
-              {metrics.authentic}
-            </span>
-          </div>
-
-          <div className="card" style={statCardStyle}>
-            <div style={statTopRow}>
-              <span style={statCardLabel}>FRAUDULENT / FAKE</span>
-              <AlertOctagon size={16} color="var(--color-fake)" />
-            </div>
-            <span className="font-mono" style={{ fontSize: '1.75rem', fontWeight: 800, color: 'var(--color-fake)' }}>
-              {metrics.fake}
-            </span>
-          </div>
-
-          <div className="card" style={statCardStyle}>
-            <div style={statTopRow}>
-              <span style={statCardLabel}>MANUAL REVIEW / SUSPICIOUS</span>
-              <AlertTriangle size={16} color="var(--color-suspicious)" />
-            </div>
-            <span className="font-mono" style={{ fontSize: '1.75rem', fontWeight: 800, color: 'var(--color-suspicious)' }}>
-              {metrics.suspicious}
-            </span>
-          </div>
-        </div>
-
-        {/* Filter Bar */}
-        <FilterBar
-          filters={filters}
-          onFilterChange={handleFilterChange}
-          onResetFilters={handleResetFilters}
-          onExportCSV={handleExportCSV}
-          totalCount={records.length}
+      {!isAuthenticated ? (
+        <EmptyState
+          icon={LogIn}
+          title="Sign in to access Verification History"
+          description="Verification records are isolated per authenticated account. Sign in to inspect your stored documents and screening reports."
+          action={
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => openAuthModal('login')}
+            >
+              <LogIn size={14} />
+              <span>Sign In</span>
+            </button>
+          }
         />
-
-        {/* History Table */}
-        <HistoryTable
-          records={records}
-          onRowClick={(item) => setSelectedRecord(item)}
-          onDeleteRecord={loadRecords}
-          onNavigate={onNavigate}
+      ) : recordsError ? (
+        <ErrorState
+          title="Failed to load Verification History"
+          message={recordsError}
+          onRetry={fetchRecords}
         />
-
-        {/* Detail Modal */}
-        {selectedRecord && (
-          <HistoryDetailModal
-            item={selectedRecord}
-            onClose={() => setSelectedRecord(null)}
+      ) : (
+        <>
+          <FilterBar
+            filters={filters}
+            onFilterChange={(key, val) => {
+              setFilters((prev) => ({ ...prev, [key]: val }));
+              setCurrentPage(1);
+            }}
+            onReset={() => {
+              setFilters({
+                search: '',
+                docType: 'all',
+                status: 'all',
+                risk: 'all',
+                dateRange: 'all',
+              });
+              setCurrentPage(1);
+            }}
           />
-        )}
-      </div>
+
+          <VerificationTable
+            records={pagedRecords}
+            isLoading={isLoadingRecords}
+            sortField={sortField}
+            sortDirection={sortDirection}
+            onSortChange={handleSortChange}
+            onSelectRecord={(rec) => onOpenResult(rec)}
+            onDeleteRecord={(rec) => setDeleteTarget(rec)}
+            pagination={{
+              currentPage,
+              totalPages,
+              totalItems: filteredRecords.length,
+              pageSize: PAGE_SIZE,
+              onPageChange: setCurrentPage,
+            }}
+            emptyTitle="No verification records found"
+            emptyDescription="Upload and screen an identity document to see records in your history."
+            emptyAction={
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => onNavigate('verify')}
+              >
+                <Plus size={14} />
+                <span>+ New Verification</span>
+              </button>
+            }
+          />
+        </>
+      )}
+
+      <ConfirmationDialog
+        open={Boolean(deleteTarget)}
+        title="Delete Verification Record"
+        message={`Delete "${deleteTarget?.original_filename || deleteTarget?.id}" permanently from MongoDB and file storage?`}
+        confirmLabel="Delete"
+        isBusy={isDeleting}
+        onConfirm={handleConfirmDelete}
+        onCancel={() => !isDeleting && setDeleteTarget(null)}
+      />
     </div>
   );
 }
-
-const pageContainerStyle = {
-  padding: '2.5rem 0 4rem',
-  minHeight: '80vh',
-};
-
-const headerStyle = {
-  display: 'flex',
-  justifyContent: 'space-between',
-  alignItems: 'flex-start',
-  marginBottom: '2rem',
-  flexWrap: 'wrap',
-  gap: '1rem',
-};
-
-const badgeStyle = {
-  background: 'rgba(0, 242, 254, 0.08)',
-  color: 'var(--primary)',
-  border: '1px solid var(--border-bright)',
-  marginBottom: '0.6rem',
-};
-
-const titleStyle = {
-  fontSize: '2.4rem',
-  fontWeight: 800,
-  lineHeight: 1.2,
-  color: '#fff',
-  marginBottom: '0.5rem',
-};
-
-const subtitleStyle = {
-  fontSize: '0.95rem',
-  color: 'var(--text-muted)',
-  maxWidth: '650px',
-};
-
-const statCardStyle = {
-  padding: '1.25rem',
-  display: 'flex',
-  flexDirection: 'column',
-  gap: '0.5rem',
-  borderRadius: 'var(--radius-lg)',
-  background: 'rgba(11, 16, 31, 0.85)',
-};
-
-const statTopRow = {
-  display: 'flex',
-  justifyContent: 'space-between',
-  alignItems: 'center',
-};
-
-const statCardLabel = {
-  fontSize: '0.68rem',
-  fontWeight: 700,
-  color: 'var(--text-dim)',
-  letterSpacing: '0.06em',
-};

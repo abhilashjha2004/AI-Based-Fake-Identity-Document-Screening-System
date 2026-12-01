@@ -1,13 +1,17 @@
 import React, { createContext, useContext, useState, useCallback } from 'react';
-import { CheckCircle2, AlertTriangle, AlertOctagon, Info, X } from 'lucide-react';
+import { CheckCircle2, AlertTriangle, AlertCircle, Info, X } from 'lucide-react';
 
 const ToastContext = createContext(null);
 
 export function ToastProvider({ children }) {
   const [toasts, setToasts] = useState([]);
 
-  const showToast = useCallback(({ title, message, type = 'info', duration = 4000 }) => {
-    const id = Math.random().toString(36).substring(2, 9);
+  const removeToast = useCallback((id) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const showToast = useCallback(({ title, message, type = 'info', duration = 4500 }) => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     setToasts((prev) => [...prev, { id, title, message, type }]);
 
     if (duration > 0) {
@@ -17,14 +21,25 @@ export function ToastProvider({ children }) {
     }
   }, []);
 
-  const removeToast = useCallback((id) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
-  }, []);
-
   return (
     <ToastContext.Provider value={{ showToast, removeToast }}>
       {children}
-      <div style={toastContainerStyle}>
+      <div
+        className="no-print"
+        aria-live="polite"
+        style={{
+          position: 'fixed',
+          bottom: '24px',
+          right: '24px',
+          zIndex: 9999,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '8px',
+          maxWidth: '400px',
+          width: 'calc(100vw - 32px)',
+          pointerEvents: 'none',
+        }}
+      >
         {toasts.map((toast) => (
           <ToastItem key={toast.id} toast={toast} onClose={() => removeToast(toast.id)} />
         ))}
@@ -42,88 +57,73 @@ export function useToast() {
 }
 
 function ToastItem({ toast, onClose }) {
-  const getIcon = () => {
-    switch (toast.type) {
-      case 'success':
-        return <CheckCircle2 size={20} color="var(--color-authentic)" />;
-      case 'warning':
-        return <AlertTriangle size={20} color="var(--color-suspicious)" />;
-      case 'error':
-        return <AlertOctagon size={20} color="var(--color-fake)" />;
-      default:
-        return <Info size={20} color="var(--primary)" />;
-    }
+  const iconMap = {
+    success: <CheckCircle2 size={18} color="var(--color-success)" />,
+    warning: <AlertTriangle size={18} color="var(--color-warning)" />,
+    error: <AlertCircle size={18} color="var(--color-error)" />,
+    info: <Info size={18} color="var(--color-blue)" />,
   };
 
-  const getBorderColor = () => {
-    switch (toast.type) {
-      case 'success':
-        return 'var(--color-authentic-border)';
-      case 'warning':
-        return 'var(--color-suspicious-border)';
-      case 'error':
-        return 'var(--color-fake-border)';
-      default:
-        return 'var(--border-bright)';
-    }
+  const accentMap = {
+    success: 'var(--color-success)',
+    warning: 'var(--color-warning)',
+    error: 'var(--color-error)',
+    info: 'var(--color-blue)',
   };
 
   return (
     <div
+      role="status"
       style={{
+        pointerEvents: 'auto',
         display: 'flex',
         alignItems: 'flex-start',
-        gap: '0.85rem',
-        padding: '0.95rem 1.15rem',
-        borderRadius: 'var(--radius-md)',
-        background: 'rgba(11, 15, 25, 0.95)',
-        backdropFilter: 'blur(16px)',
-        border: `1px solid ${getBorderColor()}`,
-        boxShadow: '0 10px 30px rgba(0, 0, 0, 0.5)',
-        color: '#fff',
-        minWidth: '320px',
-        maxWidth: '420px',
-        animation: 'fadeIn 0.25s ease-out forwards',
-        position: 'relative',
-        overflow: 'hidden',
+        gap: '12px',
+        padding: '12px 14px',
+        backgroundColor: 'var(--color-surface)',
+        border: '1px solid var(--color-border)',
+        borderLeft: `3px solid ${accentMap[toast.type] || accentMap.info}`,
+        borderRadius: 'var(--radius-lg)',
+        boxShadow: 'var(--shadow-md)',
       }}
     >
-      <div style={{ marginTop: '2px', flexShrink: 0 }}>{getIcon()}</div>
-      <div style={{ flex: 1 }}>
+      <div style={{ marginTop: '2px', flexShrink: 0 }}>
+        {iconMap[toast.type] || iconMap.info}
+      </div>
+      <div style={{ flex: 1, minWidth: 0 }}>
         {toast.title && (
-          <h4 style={{ fontSize: '0.9rem', fontWeight: 600, marginBottom: '2px' }}>
+          <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--color-text)' }}>
             {toast.title}
-          </h4>
+          </div>
         )}
-        <p style={{ fontSize: '0.825rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
-          {toast.message}
-        </p>
+        {toast.message && (
+          <div
+            style={{
+              fontSize: '12px',
+              color: 'var(--color-text-secondary)',
+              marginTop: '2px',
+              lineHeight: 1.4,
+            }}
+          >
+            {toast.message}
+          </div>
+        )}
       </div>
       <button
+        type="button"
         onClick={onClose}
+        aria-label="Dismiss notification"
         style={{
           background: 'transparent',
           border: 'none',
-          color: 'var(--text-dim)',
+          color: 'var(--color-text-secondary)',
           cursor: 'pointer',
           padding: '2px',
           display: 'flex',
-          alignItems: 'center',
         }}
       >
-        <X size={16} />
+        <X size={15} />
       </button>
     </div>
   );
 }
-
-const toastContainerStyle = {
-  position: 'fixed',
-  bottom: '24px',
-  right: '24px',
-  zIndex: 9999,
-  display: 'flex',
-  flexDirection: 'column',
-  gap: '10px',
-  pointerEvents: 'auto',
-};
