@@ -53,6 +53,8 @@ Thumbs.db
 # Database
 *.db
 *.sqlite3
+backend/data/
+backend/uploads/
 
 # Logs
 *.log

@@ -1,22 +1,17 @@
-import os
-import uuid
-import shutil
-import aiofiles
 from pathlib import Path
-from typing import Optional, List
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, status, Query
+from typing import List
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from datetime import datetime
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import get_current_user_id
-from app.core.config import settings
-from app.models.document import Document, DocumentType, DocumentStatus
+from app.models.document import Document, DocumentStatus, DocumentType
+from app.services.storage_service import storage_service
 
 router = APIRouter()
-
-UPLOAD_DIR = Path(settings.UPLOAD_DIR)
-UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 ALLOWED_MIME_TYPES = {
     "image/jpeg": "jpg",
@@ -56,23 +51,22 @@ class DocumentListResponse(BaseModel):
 @router.post("/upload", response_model=DocumentResponse, status_code=status.HTTP_201_CREATED)
 async def upload_document(
     file: UploadFile = File(...),
+    document_type: DocumentType = Form(DocumentType.UNKNOWN),
     current_user_id: str = Depends(get_current_user_id),
-    db = Depends(get_db),
+    db=Depends(get_db),
 ):
     """
     Upload an identity document image/PDF.
     - Validates file type and size
-    - Saves file to disk with a UUID filename
+    - Saves file via StorageService with a UUID filename
     - Creates Document record in DB with status=PENDING
     """
-    # Validate MIME type
     if file.content_type not in ALLOWED_MIME_TYPES:
         raise HTTPException(
             status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
             detail=f"Unsupported file type: {file.content_type}. Allowed: JPEG, PNG, PDF",
         )
 
-    # Read and validate size
     contents = await file.read()
     size_mb = len(contents) / (1024 * 1024)
     if size_mb > settings.MAX_FILE_SIZE_MB:
@@ -81,25 +75,17 @@ async def upload_document(
             detail=f"File too large: {size_mb:.1f}MB. Maximum allowed: {settings.MAX_FILE_SIZE_MB}MB",
         )
 
-    # Save file with unique name
     ext = ALLOWED_MIME_TYPES[file.content_type]
-    stored_filename = f"{uuid.uuid4()}.{ext}"
-    user_upload_dir = UPLOAD_DIR / current_user_id
-    user_upload_dir.mkdir(parents=True, exist_ok=True)
-    file_path = user_upload_dir / stored_filename
+    stored_filename, file_path = await storage_service.save(contents, current_user_id, ext)
 
-    async with aiofiles.open(file_path, "wb") as f:
-        await f.write(contents)
-
-    # Create DB record
     document = Document(
         user_id=current_user_id,
         original_filename=file.filename or stored_filename,
         stored_filename=stored_filename,
-        file_path=str(file_path),
+        file_path=file_path,
         file_size=len(contents),
         mime_type=file.content_type,
-        document_type=DocumentType.UNKNOWN,
+        document_type=document_type,
         status=DocumentStatus.PENDING,
     )
     await db["documents"].insert_one(document.to_mongo())
@@ -111,11 +97,10 @@ async def list_documents(
     page: int = Query(1, ge=1),
     limit: int = Query(10, ge=1, le=100),
     current_user_id: str = Depends(get_current_user_id),
-    db = Depends(get_db),
+    db=Depends(get_db),
 ):
     """List all documents uploaded by the current user (paginated)."""
     offset = (page - 1) * limit
-
     total = await db["documents"].count_documents({"user_id": current_user_id})
 
     cursor = (
@@ -135,7 +120,7 @@ async def list_documents(
 async def get_document(
     doc_id: str,
     current_user_id: str = Depends(get_current_user_id),
-    db = Depends(get_db),
+    db=Depends(get_db),
 ):
     """Retrieve a specific document by ID (must belong to current user)."""
     doc = await db["documents"].find_one({"_id": doc_id, "user_id": current_user_id})
@@ -144,11 +129,33 @@ async def get_document(
     return Document.from_mongo(doc)
 
 
+@router.get("/{doc_id}/file")
+async def get_document_file(
+    doc_id: str,
+    current_user_id: str = Depends(get_current_user_id),
+    db=Depends(get_db),
+):
+    """Stream the stored document file for an authenticated owner."""
+    doc = await db["documents"].find_one({"_id": doc_id, "user_id": current_user_id})
+    if not doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+
+    file_path = Path(doc["file_path"])
+    if not file_path.exists():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document file not found on disk")
+
+    return FileResponse(
+        path=str(file_path),
+        media_type=doc.get("mime_type", "application/octet-stream"),
+        filename=doc.get("original_filename", file_path.name),
+    )
+
+
 @router.delete("/{doc_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_document(
     doc_id: str,
     current_user_id: str = Depends(get_current_user_id),
-    db = Depends(get_db),
+    db=Depends(get_db),
 ):
     """
     Delete a document.
@@ -159,11 +166,6 @@ async def delete_document(
     if not doc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
 
-    # Remove from disk
-    file_path = Path(doc["file_path"])
-    if file_path.exists():
-        file_path.unlink()
-
-    # Cascade delete in MongoDB
+    storage_service.delete(doc["file_path"])
     await db["documents"].delete_one({"_id": doc_id})
     await db["screening_results"].delete_many({"document_id": doc_id})

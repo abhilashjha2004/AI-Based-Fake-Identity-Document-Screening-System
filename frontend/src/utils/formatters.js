@@ -118,14 +118,31 @@ export function getStatusMeta(statusKey) {
 }
 
 /**
- * Derives risk level strictly from backend forgery_score / verdict if available.
+ * Computes effective screening risk score in [0, 1] combining visual forgery_score
+ * and overall confidence loss from checksum/validation/mismatch checks.
+ */
+export function resolveRiskScore(record) {
+  if (!record) return null;
+  const hasForgery = typeof record.forgery_score === 'number';
+  const hasConfidence = typeof record.confidence_score === 'number';
+  if (hasForgery && hasConfidence) {
+    return Math.max(record.forgery_score, Math.max(0, 1 - record.confidence_score));
+  }
+  if (hasForgery) return record.forgery_score;
+  if (hasConfidence) return Math.max(0, 1 - record.confidence_score);
+  return null;
+}
+
+/**
+ * Derives risk level from effective screening risk score or verdict.
  * Returns null if the backend has not returned a risk score yet.
  */
 export function resolveRiskLevel(record) {
   if (!record) return null;
-  if (typeof record.forgery_score === 'number') {
-    if (record.forgery_score >= 0.6) return 'high';
-    if (record.forgery_score >= 0.25) return 'medium';
+  const effectiveScore = resolveRiskScore(record);
+  if (typeof effectiveScore === 'number') {
+    if (effectiveScore >= 0.6) return 'high';
+    if (effectiveScore >= 0.25) return 'medium';
     return 'low';
   }
   const verdict = record.verdict?.toLowerCase?.();

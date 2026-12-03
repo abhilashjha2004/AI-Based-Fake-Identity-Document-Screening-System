@@ -1,9 +1,12 @@
-import { apiRequest, uploadFileWithProgress } from './apiClient';
+import { apiFetchBlob, apiRequest, uploadFileWithProgress } from './apiClient';
 
 export const documentService = {
-  async uploadDocument(file, { onProgress, onRegisterCancel } = {}) {
+  async uploadDocument(file, { documentType = 'unknown', onProgress, onRegisterCancel } = {}) {
     const formData = new FormData();
     formData.append('file', file);
+    if (documentType) {
+      formData.append('document_type', documentType);
+    }
     return uploadFileWithProgress('/api/v1/documents/upload', formData, {
       onProgress,
       onRegisterCancel,
@@ -20,6 +23,10 @@ export const documentService = {
     return apiRequest(`/api/v1/documents/${encodeURIComponent(docId)}`, {
       method: 'GET',
     });
+  },
+
+  async getDocumentFileUrl(docId, { signal } = {}) {
+    return apiFetchBlob(`/api/v1/documents/${encodeURIComponent(docId)}/file`, { signal });
   },
 
   async deleteDocument(docId) {

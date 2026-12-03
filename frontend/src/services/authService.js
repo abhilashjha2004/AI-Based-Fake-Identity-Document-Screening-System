@@ -37,6 +37,21 @@ export const authService = {
     return user;
   },
 
+  async demoLogin(role = 'user') {
+    const tokens = await apiRequest('/api/v1/auth/demo', {
+      method: 'POST',
+      auth: false,
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ role }),
+    });
+
+    setStoredTokens(tokens.access_token, tokens.refresh_token);
+    const user = await this.getMe();
+    return { tokens, user };
+  },
+
   async getMe() {
     return apiRequest('/api/v1/auth/me', { method: 'GET' });
   },

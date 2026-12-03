@@ -80,6 +80,7 @@ export default function VerifyDocumentPage({ onNavigate, onOpenResult }) {
 
     try {
       const uploadedDoc = await documentService.uploadDocument(selectedFile, {
+        documentType: selectedType,
         onProgress: (pct) => setUploadPercent(pct),
         onRegisterCancel: (cancelFn) => {
           cancelUploadRef.current = cancelFn;

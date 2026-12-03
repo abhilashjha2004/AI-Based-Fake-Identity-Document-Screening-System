@@ -5,6 +5,7 @@ import {
   formatDateTime,
   resolveVerificationStatus,
   resolveRiskLevel,
+  resolveRiskScore,
 } from '../../utils/formatters';
 import { getDocumentDisplayName } from '../../constants/documents';
 
@@ -13,8 +14,9 @@ export default function VerificationSummary({ record }) {
 
   const statusKey = resolveVerificationStatus(record);
   const riskKey = resolveRiskLevel(record);
-  const hasForgeryScore = typeof record.forgery_score === 'number';
-  const riskPercent = hasForgeryScore ? Math.round(record.forgery_score * 100) : null;
+  const effectiveRisk = resolveRiskScore(record);
+  const hasRiskScore = typeof effectiveRisk === 'number';
+  const riskPercent = hasRiskScore ? Math.round(effectiveRisk * 100) : null;
 
   const overallLabelMap = {
     verified: 'Verified',

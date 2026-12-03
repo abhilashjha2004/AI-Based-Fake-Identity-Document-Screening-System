@@ -21,15 +21,15 @@ export default function VerificationChecksPanel({ standard }) {
       >
         <Info size={15} color="var(--color-blue)" style={{ flexShrink: 0, marginTop: '2px' }} />
         <span>
-          Checks listed below reflect the actual modules configured for{' '}
-          <strong>{standard.name}</strong>. File upload and persistence are live; automated OCR
-          and CNN/ViT inference run once the backend ML worker is connected.
+          Checks listed below are active on the FastAPI screening pipeline for{' '}
+          <strong>{standard.name}</strong> (RapidOCR extraction, pattern/checksum validation,
+          and forensic ELA/metadata analysis).
         </span>
       </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '12px' }}>
         {standard.checks.map((check) => {
-          const isRuleReady = check.status === 'supported_rule';
+          const isRuleReady = check.status === 'supported_rule' || check.status === 'active';
           return (
             <div
               key={check.id}
@@ -62,7 +62,7 @@ export default function VerificationChecksPanel({ standard }) {
                   }}
                 >
                   {isRuleReady ? <CheckCircle2 size={11} /> : <Clock size={11} />}
-                  <span>{isRuleReady ? 'Rule Defined' : 'Pipeline Pending'}</span>
+                  <span>{check.status === 'active' ? 'Active' : isRuleReady ? 'Rule Defined' : 'Pipeline Pending'}</span>
                 </span>
               </div>
               <p style={{ fontSize: '12px', color: 'var(--color-text-secondary)', lineHeight: 1.45 }}>

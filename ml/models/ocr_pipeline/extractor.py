@@ -1,13 +1,18 @@
 # ====================================================
 # Owner: Ansh
 # File: ml/models/ocr_pipeline/extractor.py
-# Responsibilities: OCR text extraction from document images
-#   - Support all 5 document types
-#   - Use EasyOCR or Tesseract
-#   - Extract region-specific text (name, DOB, ID number, etc.)
+# Responsibilities: OCR text extraction from document images & PDFs
+#   - Support all 5 Indian identity document types
+#   - Use RapidOCR (fast ONNX CPU engine), EasyOCR, or Tesseract
+#   - Extract structured fields (name, father_name, DOB, ID number, MRZ, etc.)
 # ====================================================
 
-# TODO (Ansh): Install: pip install easyocr pytesseract pillow opencv-python
+import logging
+from pathlib import Path
+import re
+from typing import Any, Dict, List, Optional
+
+logger = logging.getLogger(__name__)
 
 DOCUMENT_FIELDS = {
     "aadhaar": ["name", "dob", "gender", "aadhaar_number", "address"],
@@ -17,53 +22,393 @@ DOCUMENT_FIELDS = {
     "voter_id": ["name", "relation_name", "dob", "voter_id_number", "assembly_constituency"],
 }
 
+_SKIP_WORDS_PATTERN = re.compile(
+    r"\b(?:GOVERNMENT|GOVT|INDIA|INCOME\s*TAX|ELECTION|UNIQUE|IDENTIFICATION|"
+    r"AUTHORITY|AADHAAR|PASSPORT|DRIVING|LICENCE|LICENSE|PERMANENT\s*ACCOUNT|"
+    r"DEPARTMENT|REPUBLIC|COMMISSION|MALE|FEMALE|TRANSGENDER|DOB|BIRTH|YEAR\s*OF|"
+    r"ADDRESS|PIN|PINCODE|SIGNATURE|UIDAI|VALID|CARD|NUMBER|FATHER|NOMINEE|"
+    r"CERTIFICATE|MEMBERSHIP|ACCOUNT|MATURITY|RECEIPT|AMOUNT|COOPERATIVE|SOCIETY)\b",
+    re.IGNORECASE,
+)
+
+
+def _merge_ocr_boxes_by_row(boxes: List[Dict[str, Any]]) -> List[str]:
+    """Group bounding-boxed OCR tokens sharing a horizontal baseline into lines."""
+    if not boxes:
+        return []
+    with_geom = [b for b in boxes if b.get("bbox")]
+    if not with_geom:
+        return [b["text"] for b in boxes if b.get("text")]
+
+    rows: List[List[Dict[str, Any]]] = []
+    sorted_boxes = sorted(with_geom, key=lambda b: (b["cy"], b["cx"]))
+    for item in sorted_boxes:
+        placed = False
+        for row in rows:
+            avg_cy = sum(x["cy"] for x in row) / len(row)
+            avg_h = sum(x["h"] for x in row) / len(row)
+            if abs(item["cy"] - avg_cy) <= max(12.0, avg_h * 0.55):
+                row.append(item)
+                placed = True
+                break
+        if not placed:
+            rows.append([item])
+
+    merged_lines: List[str] = []
+    for row in rows:
+        row.sort(key=lambda x: x["cx"])
+        merged_lines.append(" ".join(x["text"] for x in row if x.get("text")))
+    return merged_lines
+
 
 class OCRExtractor:
     """
     OCR-based text extractor for identity documents.
-    
-    Supported engines:
-    - EasyOCR (recommended: better for Indian scripts)
-    - Tesseract (alternative)
+
+    Supported engines (auto-selected in priority order):
+    - RapidOCR (ONNX PaddleOCR — fast CPU inference, no external binaries)
+    - EasyOCR (PyTorch bilingual en/hi)
+    - Tesseract (via pytesseract)
+    - PDF text / rendered page extraction via pypdf + pypdfium2
     """
-    
-    def __init__(self, engine: str = "easyocr", languages: list = None):
-        """
-        Args:
-            engine: 'easyocr' or 'tesseract'
-            languages: List of language codes. Default: ['en', 'hi']
-        """
+
+    def __init__(self, engine: str = "auto", languages: Optional[list] = None):
         self.engine = engine
-        self.languages = languages or ['en', 'hi']
+        self.languages = languages or ["en", "hi"]
         self.reader = None
-        
-        # TODO (Ansh): Initialize OCR engine
-        # if engine == "easyocr":
-        #     import easyocr
-        #     self.reader = easyocr.Reader(self.languages)
-    
-    def extract(self, image_path: str, document_type: str) -> dict:
-        """
-        Extract text fields from document image.
-        
-        Args:
-            image_path: Path to document image (jpg/png/pdf)
-            document_type: One of DOCUMENT_FIELDS keys
-        
-        Returns:
-            dict with extracted fields + confidence scores
-        """
-        # TODO (Ansh):
-        # 1. Load and preprocess image (denoise, deskew, enhance contrast)
-        # 2. Run OCR on full image
-        # 3. Parse and map text to document fields
-        # 4. Return structured dict
-        pass
-    
+        self.active_engine: Optional[str] = None
+        self._init_engine()
+
+    def _init_engine(self) -> None:
+        if self.engine in ("auto", "rapidocr"):
+            try:
+                from rapidocr_onnxruntime import RapidOCR
+                self.reader = RapidOCR()
+                self.active_engine = "rapidocr"
+                return
+            except Exception as e:
+                logger.info(f"RapidOCR unavailable: {e}")
+
+        if self.engine in ("auto", "easyocr"):
+            try:
+                import easyocr
+                self.reader = easyocr.Reader(self.languages, gpu=False, verbose=False)
+                self.active_engine = "easyocr"
+                return
+            except Exception as e:
+                logger.info(f"EasyOCR unavailable: {e}")
+
+        if self.engine in ("auto", "tesseract"):
+            try:
+                import pytesseract
+                pytesseract.get_tesseract_version()
+                self.active_engine = "tesseract"
+                return
+            except Exception as e:
+                logger.info(f"Tesseract unavailable: {e}")
+
+        self.active_engine = None
+
     def preprocess_image(self, image_path: str):
-        """
-        Preprocess image for better OCR accuracy.
-        Steps: resize, grayscale, denoise, deskew, threshold
-        """
-        # TODO (Ansh): Implement using OpenCV
-        pass
+        """Normalize resolution (target max dimension ~1350px) and pad borders for fast, accurate OCR."""
+        path = Path(image_path)
+        if not path.exists():
+            raise FileNotFoundError(f"Document file not found: {image_path}")
+
+        try:
+            import cv2
+            img = cv2.imread(str(path))
+            if img is None:
+                return None
+            h, w = img.shape[:2]
+            max_dim = max(h, w)
+            if max_dim < 900:
+                scale = min(1.5, 1100.0 / max_dim)
+                img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+            elif max_dim > 1500:
+                scale = 1400.0 / max_dim
+                img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+            return cv2.copyMakeBorder(
+                img, 24, 24, 24, 24, cv2.BORDER_CONSTANT, value=(255, 255, 255)
+            )
+        except ImportError:
+            try:
+                import numpy as np
+                from PIL import Image, ImageOps
+                with Image.open(path) as img:
+                    rgb = ImageOps.exif_transpose(img).convert("RGB")
+                    return np.asarray(rgb)
+            except Exception:
+                return None
+
+    def _extract_pdf_text_or_image(self, pdf_path: Path):
+        """Return (embedded_text, rendered_pil_image_or_none)."""
+        text_chunks: List[str] = []
+        for mod_name in ("pypdf", "PyPDF2"):
+            try:
+                mod = __import__(mod_name)
+                reader = mod.PdfReader(str(pdf_path))
+                for page in reader.pages[:3]:
+                    txt = page.extract_text() or ""
+                    if txt.strip():
+                        text_chunks.append(txt)
+                break
+            except Exception:
+                continue
+
+        if text_chunks:
+            return "\n".join(text_chunks), None
+
+        try:
+            import pypdfium2 as pdfium
+            pdf = pdfium.PdfDocument(str(pdf_path))
+            if len(pdf) > 0:
+                pil_img = pdf[0].render(scale=2.0).to_pil().convert("RGB")
+                return "", pil_img
+        except Exception as e:
+            logger.info(f"PDF page rendering skipped: {e}")
+
+        return "", None
+
+    def _run_ocr_on_image(self, img_input) -> tuple[str, List[Dict[str, Any]]]:
+        ocr_results: List[Dict[str, Any]] = []
+        raw_text = ""
+
+        if self.active_engine == "rapidocr" and self.reader is not None:
+            try:
+                import numpy as np
+                if not isinstance(img_input, (str, Path, np.ndarray)):
+                    img_input = np.asarray(img_input)
+                result, _ = self.reader(img_input)
+                if result:
+                    for item in result:
+                        if len(item) >= 3:
+                            bbox, text, conf = item[0], str(item[1]).strip(), float(item[2])
+                            ys = [pt[1] for pt in bbox]
+                            xs = [pt[0] for pt in bbox]
+                            ocr_results.append({
+                                "text": text,
+                                "confidence": conf,
+                                "bbox": bbox,
+                                "cx": sum(xs) / len(xs),
+                                "cy": sum(ys) / len(ys),
+                                "h": max(1.0, max(ys) - min(ys)),
+                            })
+                    raw_text = "\n".join(_merge_ocr_boxes_by_row(ocr_results))
+            except Exception as e:
+                logger.warning(f"RapidOCR extraction error: {e}")
+
+        elif self.active_engine == "easyocr" and self.reader is not None:
+            try:
+                results = self.reader.readtext(img_input)
+                for bbox, text, conf in results:
+                    ys = [pt[1] for pt in bbox]
+                    xs = [pt[0] for pt in bbox]
+                    ocr_results.append({
+                        "text": str(text).strip(),
+                        "confidence": float(conf),
+                        "bbox": bbox,
+                        "cx": sum(xs) / len(xs),
+                        "cy": sum(ys) / len(ys),
+                        "h": max(1.0, max(ys) - min(ys)),
+                    })
+                raw_text = "\n".join(_merge_ocr_boxes_by_row(ocr_results))
+            except Exception as e:
+                logger.warning(f"EasyOCR extraction error: {e}")
+
+        elif self.active_engine == "tesseract":
+            try:
+                import pytesseract
+                from PIL import Image
+                if isinstance(img_input, (str, Path)):
+                    with Image.open(img_input) as img:
+                        raw_text = pytesseract.image_to_string(img)
+                else:
+                    raw_text = pytesseract.image_to_string(img_input)
+            except Exception as e:
+                logger.warning(f"Tesseract extraction error: {e}")
+
+        return raw_text, ocr_results
+
+    def extract(self, image_path: str, document_type: str = "unknown") -> dict:
+        """Extract text fields from document image or PDF."""
+        path = Path(image_path)
+        raw_text = ""
+        ocr_results: List[Dict[str, Any]] = []
+        engine_used = self.active_engine
+
+        if path.suffix.lower() == ".pdf":
+            pdf_text, rendered_img = self._extract_pdf_text_or_image(path)
+            if pdf_text.strip():
+                raw_text = pdf_text
+                engine_used = "pypdf"
+            elif rendered_img is not None and self.active_engine is not None:
+                raw_text, ocr_results = self._run_ocr_on_image(rendered_img)
+        else:
+            if self.active_engine is not None:
+                img_data = self.preprocess_image(image_path)
+                target = img_data if img_data is not None else str(path)
+                raw_text, ocr_results = self._run_ocr_on_image(target)
+
+        fields = self._parse_fields(raw_text, document_type, ocr_results=ocr_results)
+        clean_results = [{"text": r["text"], "confidence": r["confidence"]} for r in ocr_results]
+        return {
+            "fields": fields,
+            "raw_text": raw_text,
+            "ocr_results": clean_results,
+            "engine_used": engine_used,
+            "ocr_available": engine_used is not None,
+        }
+
+    def _parse_fields(
+        self,
+        raw_text: str,
+        document_type: str,
+        ocr_results: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """Map extracted text into structured Indian identity document fields."""
+        if not raw_text or not raw_text.strip():
+            return {}
+
+        text_upper = raw_text.upper()
+        lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
+        fields: Dict[str, Any] = {}
+
+        conf_by_text: Dict[str, float] = {}
+        for item in ocr_results or []:
+            t = str(item.get("text", "")).strip()
+            if t:
+                conf_by_text[t.upper()] = float(item.get("confidence", 1.0))
+
+        # 1. Dates (DOB & Expiry/Validity)
+        all_dates = re.findall(r"\b(\d{2}[/-]\d{2}[/-]\d{4})\b", raw_text)
+        dob_match = re.search(
+            r"(?:DOB|D\.O\.B|BIRTH|DATE OF BIRTH)[:\s/]*(\d{2}[/-]\d{2}[/-]\d{4})",
+            text_upper,
+        )
+        if dob_match:
+            fields["dob"] = dob_match.group(1).replace("-", "/")
+        elif all_dates:
+            fields["dob"] = all_dates[0].replace("-", "/")
+        else:
+            yob_match = re.search(r"(?:YOB|YEAR OF BIRTH)[:\s]*(\d{4})", text_upper)
+            if yob_match:
+                fields["dob"] = f"01/01/{yob_match.group(1)}"
+
+        exp_match = re.search(
+            r"(?:EXPIRY|VALID\s*TILL|VALIDITY|DATE OF EXPIRY|VALID\s*UPTO)[:\s]*(\d{2}[/-]\d{2}[/-]\d{4})",
+            text_upper,
+        )
+        if exp_match:
+            exp_val = exp_match.group(1).replace("-", "/")
+            key = "validity" if document_type == "driving_license" else "expiry_date"
+            fields[key] = exp_val
+
+        # 2. Gender (word-boundary safe)
+        if re.search(r"\bTRANSGENDER\b", text_upper):
+            fields["gender"] = "Transgender"
+        elif re.search(r"\bFEMALE\b|/\s*F\b", text_upper):
+            fields["gender"] = "Female"
+        elif re.search(r"\bMALE\b|/\s*M\b", text_upper):
+            fields["gender"] = "Male"
+
+        # 3. Document-specific identifiers
+        if document_type in ("aadhaar", "unknown"):
+            aadhaar_candidates = re.findall(r"(?<!\d)(\d{4}\s*\d{4}\s*\d{4})(?!\d)", raw_text)
+            if not aadhaar_candidates:
+                collapsed = re.sub(r"(\d)\s*\n\s*(\d)", r"\1 \2", raw_text)
+                aadhaar_candidates = re.findall(r"(?<!\d)(\d{4}\s*\d{4}\s*\d{4})(?!\d)", collapsed)
+            if aadhaar_candidates:
+                digits = re.sub(r"\s+", "", aadhaar_candidates[0])
+                fields["aadhaar_number"] = f"{digits[:4]} {digits[4:8]} {digits[8:12]}"
+
+        pan_match = re.search(r"\b([A-Z]{5}[0-9]{4}[A-Z])\b", text_upper)
+        if pan_match and document_type in ("pan", "unknown"):
+            fields["pan_number"] = pan_match.group(1)
+
+        voter_match = re.search(r"\b([A-Z]{3}[0-9]{7})\b", text_upper)
+        if voter_match and document_type in ("voter_id", "unknown"):
+            fields["voter_id_number"] = voter_match.group(1)
+
+        dl_match = re.search(r"\b([A-Z]{2}[0-9]{2}[\s-]?[0-9]{4}[0-9]{7})\b", text_upper)
+        if dl_match and document_type in ("driving_license", "unknown"):
+            fields["dl_number"] = dl_match.group(1)
+
+        passport_match = re.search(r"\b([A-Z][0-9]{7})\b", text_upper)
+        if passport_match and document_type in ("passport", "unknown"):
+            fields["passport_number"] = passport_match.group(1)
+
+        mrz_lines = [ln.replace(" ", "") for ln in lines if "<" in ln and len(ln.replace(" ", "")) >= 28]
+        if len(mrz_lines) >= 2 and document_type in ("passport", "unknown"):
+            fields["mrz"] = "\n".join(mrz_lines[:2])
+            if "IND" in mrz_lines[0] or "IND" in mrz_lines[1]:
+                fields.setdefault("nationality", "IND")
+
+        # 4. Name / Father's Name extraction
+        # For PAN cards, ignore any Hindi header noise appearing BEFORE "INCOME TAX" / "GOVT"
+        start_idx = 0
+        if document_type == "pan":
+            for idx, ln in enumerate(lines):
+                if "INCOME TAX" in ln.upper() or "GOVT" in ln.upper():
+                    start_idx = idx + 1
+                    break
+
+        scoped_lines = lines[start_idx:]
+
+        for idx, ln in enumerate(scoped_lines):
+            upper = ln.upper()
+            if ("FATHER" in upper or "S/O" in upper or "D/O" in upper or "W/O" in upper) and idx + 1 < len(scoped_lines):
+                nxt = re.sub(r"[^A-Za-z\s.]", "", scoped_lines[idx + 1]).strip()
+                if re.match(r"^[A-Za-z][A-Za-z\s.]{2,40}$", nxt) and not _SKIP_WORDS_PATTERN.search(nxt):
+                    rel_key = "relation_name" if document_type == "voter_id" else "father_name"
+                    fields.setdefault(rel_key, nxt)
+            if re.search(r"\bNAME\b", upper) and "FATHER" not in upper and "SURNAME" not in upper and "NOMINEE" not in upper:
+                after_colon = re.sub(r"^.*?\bNAME\b[:\s-]*", "", ln, flags=re.IGNORECASE).strip()
+                if (
+                    re.match(r"^[A-Za-z][A-Za-z\s.]{2,40}$", after_colon)
+                    and not after_colon.lower().startswith("of ")
+                    and not _SKIP_WORDS_PATTERN.search(after_colon)
+                ):
+                    fields.setdefault("name", after_colon)
+                elif idx + 1 < len(scoped_lines):
+                    nxt = re.sub(r"[^A-Za-z\s.]", "", scoped_lines[idx + 1]).strip()
+                    if re.match(r"^[A-Za-z][A-Za-z\s.]{2,40}$", nxt) and not _SKIP_WORDS_PATTERN.search(nxt):
+                        fields.setdefault("name", nxt)
+
+        # Rank clean alphabetic candidate lines in document reading order
+        candidates: List[tuple[int, float, str]] = []
+        for idx, ln in enumerate(scoped_lines):
+            if _SKIP_WORDS_PATTERN.search(ln):
+                continue
+            clean_line = re.sub(r"[^A-Za-z\s.]", " ", ln)
+            clean_line = re.sub(r"\s+", " ", clean_line).strip()
+            # Filter trailing single-digit/letter OCR artifacts (e.g. "LAXMAN LATO BARNWAL 4")
+            words = [w for w in clean_line.split() if len(w) >= 2 or w.endswith(".")]
+            clean_line = " ".join(words)
+            if 3 <= len(clean_line) <= 45 and re.match(r"^[A-Za-z][A-Za-z\s.]{2,}$", clean_line):
+                token_conf = conf_by_text.get(ln.upper(), 0.85)
+                if token_conf < 0.70 and len(words) == 1:
+                    continue
+                if document_type == "pan" and not clean_line.isupper():
+                    # Printed PAN names are uppercase; skip mixed-case Hindi OCR noise
+                    continue
+                candidates.append((idx, token_conf, clean_line))
+
+        if document_type == "pan":
+            # On PAN cards, Name appears first, Father's Name appears second
+            multi_word = [c for c in candidates if len(c[2].split()) >= 2]
+            ordered = multi_word if multi_word else candidates
+            if ordered and "name" not in fields:
+                fields["name"] = ordered[0][2]
+            if len(ordered) >= 2 and "father_name" not in fields:
+                fields["father_name"] = ordered[1][2]
+        else:
+            scored = sorted(
+                candidates,
+                key=lambda c: (c[1] + (0.25 if len(c[2].split()) >= 2 else 0.0) - c[0] * 0.01),
+                reverse=True,
+            )
+            if scored and "name" not in fields:
+                fields["name"] = scored[0][2]
+
+        return fields

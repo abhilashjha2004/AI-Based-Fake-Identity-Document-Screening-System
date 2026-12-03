@@ -10,6 +10,7 @@ export default function AuthModal() {
     setAuthModalMode,
     closeAuthModal,
     login,
+    demoLogin,
     register,
   } = useAuth();
   const { showToast } = useToast();
@@ -58,6 +59,23 @@ export default function AuthModal() {
       setPassword('');
     } catch (err) {
       setError(err.message || 'Authentication failed. Please check your credentials.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleDemoLogin = async (role = 'user') => {
+    setError('');
+    setSubmitting(true);
+    try {
+      const profile = await demoLogin(role);
+      showToast({
+        type: 'success',
+        title: 'Demo Session Active',
+        message: `Signed in as ${profile?.full_name || (role === 'admin' ? 'Demo Admin' : 'Demo Operator')}.`,
+      });
+    } catch (err) {
+      setError(err.message || 'Demo login failed.');
     } finally {
       setSubmitting(false);
     }
@@ -237,6 +255,43 @@ export default function AuthModal() {
               : 'Sign In'}
           </button>
         </form>
+
+        <div
+          style={{
+            marginTop: '14px',
+            padding: '12px',
+            borderRadius: 'var(--radius-md)',
+            backgroundColor: 'var(--color-surface-muted)',
+            border: '1px solid var(--color-border)',
+          }}
+        >
+          <div style={{ fontSize: '11px', fontWeight: 600, color: 'var(--color-text-secondary)', marginBottom: '8px', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+            Quick Demo Access
+          </div>
+          <div style={{ display: 'flex', gap: '8px' }}>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={submitting}
+              onClick={() => handleDemoLogin('user')}
+              style={{ flex: 1 }}
+            >
+              Demo Login (Operator)
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={submitting}
+              onClick={() => handleDemoLogin('admin')}
+              style={{ flex: 1 }}
+            >
+              Demo Admin
+            </button>
+          </div>
+          <div style={{ fontSize: '11px', color: 'var(--color-text-muted)', marginTop: '6px' }}>
+            Credentials: <code className="font-mono">demo@example.com</code> / <code className="font-mono">DemoPass123!</code>
+          </div>
+        </div>
 
         <div
           style={{

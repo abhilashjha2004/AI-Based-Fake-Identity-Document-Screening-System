@@ -61,7 +61,7 @@ cd AI-Based-Fake-Identity-Document-Screening-System
    ```env
    APP_NAME="AI Fake Document Screening System"
    SECRET_KEY="your-secret-key-here"
-   MONGODB_URI="mongodb://localhost:27017"
+   MONGODB_URL="mongodb://localhost:27017"
    MONGODB_DB_NAME="screening_db"
    ```
 
@@ -99,7 +99,7 @@ cd AI-Based-Fake-Identity-Document-Screening-System
    - Create a free cluster on [MongoDB Atlas](https://www.mongodb.com/atlas).
    - Obtain your connection URI and place it in `backend/.env`:
      ```env
-     MONGODB_URI="mongodb+srv://<username>:<password>@cluster0.mongodb.net/?retryWrites=true&w=majority"
+     MONGODB_URL="mongodb+srv://<username>:<password>@cluster0.mongodb.net/?retryWrites=true&w=majority"
      MONGODB_DB_NAME="screening_db"
      ```
 
@@ -162,7 +162,7 @@ docker-compose up --build
 This starts:
 - `backend` on `http://localhost:8000`
 - `frontend` on `http://localhost:3000`
-- `db` on `localhost:5432` / `mongodb` on `localhost:27017`
+- `db` (MongoDB) on `localhost:27017`
 - `redis` on `localhost:6379`
 - `celery_worker` for background asynchronous ML processing
 

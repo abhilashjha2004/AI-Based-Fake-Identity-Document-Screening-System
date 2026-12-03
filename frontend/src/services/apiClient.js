@@ -157,6 +157,53 @@ export async function apiRequest(path, options = {}) {
   return payload;
 }
 
+export async function apiFetchBlob(path, options = {}) {
+  const { retryOnUnauthorized = true, signal } = options;
+  const headers = {};
+  const { accessToken } = getStoredTokens();
+  if (accessToken) {
+    headers.Authorization = `Bearer ${accessToken}`;
+  }
+
+  let response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      method: 'GET',
+      headers,
+      signal,
+    });
+  } catch (err) {
+    if (err.name === 'AbortError') {
+      throw new ApiError('Request was cancelled.', 0, 'ABORTED');
+    }
+    throw new ApiError('Backend service is unreachable. Verify the API server is running.', 0, 'NETWORK_ERROR');
+  }
+
+  if (response.status === 401 && retryOnUnauthorized) {
+    const newToken = await attemptTokenRefresh();
+    if (newToken) {
+      return apiFetchBlob(path, { retryOnUnauthorized: false, signal });
+    }
+  }
+
+  if (!response.ok) {
+    let detail = null;
+    try {
+      const data = await response.json();
+      detail = data?.detail;
+    } catch {
+      detail = null;
+    }
+    throw new ApiError(sanitizeErrorMessage(response.status, detail), response.status);
+  }
+
+  const blob = await response.blob();
+  return {
+    url: URL.createObjectURL(blob),
+    mimeType: blob.type || response.headers.get('content-type') || 'application/octet-stream',
+  };
+}
+
 /**
  * Performs multipart file upload with real browser XHR progress and cancellation.
  */

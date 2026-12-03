@@ -9,6 +9,17 @@ function buildChecklistRows(record) {
   const validationErrors = Array.isArray(record.validation_errors) ? record.validation_errors : [];
   const fraudIndicators = Array.isArray(record.fraud_indicators) ? record.fraud_indicators : [];
 
+  const tamperingTypes = new Set([
+    'metadata_software_anomaly',
+    'ela_compression_anomaly',
+    'low_resolution_recapture',
+    'deep_visual_tampering',
+    'forensic_feature_classifier',
+  ]);
+  const tamperingDetected = fraudIndicators.some(
+    (f) => f.detected && tamperingTypes.has(String(f.type || '').toLowerCase())
+  );
+
   const rows = [
     {
       id: 'ocr',
@@ -31,19 +42,21 @@ function buildChecklistRows(record) {
     {
       id: 'format',
       check: 'Format Validation',
-      result: !hasResult
+      result: !hasResult || !hasOcr
         ? 'Not Executed'
         : validationErrors.length === 0
         ? 'Pass'
         : 'Fail',
-      tone: !hasResult ? 'neutral' : validationErrors.length === 0 ? 'success' : 'error',
-      summary: !hasResult
-        ? 'Awaiting OCR output for format validation.'
+      tone: !hasResult || !hasOcr ? 'neutral' : validationErrors.length === 0 ? 'success' : 'error',
+      summary: !hasResult || !hasOcr
+        ? 'Awaiting readable OCR fields for format validation.'
         : validationErrors.length === 0
         ? 'No field format or pattern violations recorded.'
         : `${validationErrors.length} format or validation error(s) detected.`,
       details:
-        validationErrors.length > 0
+        !hasOcr
+          ? 'Format rules require at least one extracted OCR field.'
+          : validationErrors.length > 0
           ? validationErrors.map((e) => `${e.field || 'Field'}: ${e.error || JSON.stringify(e)}`).join(' | ')
           : 'Matches pattern rules defined for this document category.',
     },
@@ -52,19 +65,19 @@ function buildChecklistRows(record) {
       check: 'Tampering Analysis',
       result: !hasResult
         ? 'Not Executed'
-        : fraudIndicators.some((f) => f.detected)
+        : tamperingDetected
         ? 'Review'
         : 'Pass',
       tone: !hasResult
         ? 'neutral'
-        : fraudIndicators.some((f) => f.detected)
+        : tamperingDetected
         ? 'warning'
         : 'success',
       summary: !hasResult
         ? 'Forgery detection model has not yet scored this document.'
-        : fraudIndicators.some((f) => f.detected)
-        ? 'Potential manipulation indicators flagged during automated analysis.'
-        : 'No tampering indicators flagged.',
+        : tamperingDetected
+        ? 'Potential visual or metadata manipulation indicators flagged during forensic analysis.'
+        : 'No visual or metadata tampering indicators flagged.',
       details:
         typeof record.forgery_score === 'number'
           ? `Automated forgery risk score: ${(record.forgery_score * 100).toFixed(1)}%`
@@ -85,7 +98,7 @@ function buildChecklistRows(record) {
         ? checksumIndicator.detected
           ? 'Fail'
           : 'Pass'
-        : hasResult
+        : hasResult && hasOcr
         ? 'Not Applicable'
         : 'Not Executed',
       tone: checksumIndicator

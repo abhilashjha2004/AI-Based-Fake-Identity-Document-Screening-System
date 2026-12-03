@@ -16,6 +16,7 @@ import FindingsPanel from '../components/verification/FindingsPanel';
 import EmptyState from '../components/common/EmptyState';
 import { useApp } from '../store/AppContext';
 import { useToast } from '../components/common/Toast';
+import { documentService } from '../services/documentService';
 import { screeningService } from '../services/screeningService';
 import { downloadCSVReport, downloadJSONReport } from '../utils/formatters';
 
@@ -30,9 +31,17 @@ export default function VerificationResultPage({
   const [record, setRecord] = useState(initialRecord);
   const [rescreening, setRescreening] = useState(false);
   const [previewModalOpen, setPreviewModalOpen] = useState(false);
+  const [remotePreview, setRemotePreview] = useState(null);
+  const [loadingPreview, setLoadingPreview] = useState(false);
+  const [previewError, setPreviewError] = useState('');
 
   useEffect(() => {
     setRecord(initialRecord);
+    setRemotePreview((prev) => {
+      if (prev?.url) URL.revokeObjectURL(prev.url);
+      return null;
+    });
+    setPreviewError('');
   }, [initialRecord]);
 
   useEffect(() => {
@@ -40,6 +49,44 @@ export default function VerificationResultPage({
       logSessionEvent('Verification Report Viewed', record.id, `Viewed report for ${record.original_filename || record.id}`);
     }
   }, [record?.id, logSessionEvent]);
+
+  const targetDocId = record?.document_id || record?.id;
+  const sessionPreview = targetDocId ? sessionPreviewUrls[targetDocId] : null;
+  const activePreview = sessionPreview || remotePreview;
+
+  useEffect(() => {
+    if (!previewModalOpen || !targetDocId || sessionPreview || remotePreview) {
+      return;
+    }
+
+    const controller = new AbortController();
+    setLoadingPreview(true);
+    setPreviewError('');
+
+    documentService
+      .getDocumentFileUrl(targetDocId, { signal: controller.signal })
+      .then((data) => {
+        setRemotePreview(data);
+      })
+      .catch((err) => {
+        if (err.code !== 'ABORTED') {
+          setPreviewError(err.message || 'Unable to load original document from backend storage.');
+        }
+      })
+      .finally(() => {
+        setLoadingPreview(false);
+      });
+
+    return () => controller.abort();
+  }, [previewModalOpen, targetDocId, sessionPreview, remotePreview]);
+
+  useEffect(() => {
+    return () => {
+      if (remotePreview?.url) {
+        URL.revokeObjectURL(remotePreview.url);
+      }
+    };
+  }, [remotePreview]);
 
   if (!record) {
     return (
@@ -59,8 +106,6 @@ export default function VerificationResultPage({
       />
     );
   }
-
-  const previewInfo = sessionPreviewUrls[record.document_id || record.id];
 
   const handleDownloadJSON = () => {
     downloadJSONReport(record);
@@ -218,38 +263,65 @@ export default function VerificationResultPage({
             }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', gap: '12px' }}>
               <div>
                 <h3 style={{ fontSize: '15px', fontWeight: 600 }}>Original Document</h3>
                 <p style={{ fontSize: '12px', color: 'var(--color-text-secondary)' }}>
                   {record.original_filename || record.id}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setPreviewModalOpen(false)}
-                aria-label="Close document preview"
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                {activePreview?.url && (
+                  <a
+                    href={activePreview.url}
+                    download={record.original_filename || `document_${targetDocId}`}
+                    className="btn btn-secondary btn-sm"
+                    style={{ textDecoration: 'none' }}
+                  >
+                    <Download size={13} />
+                    <span>Download File</span>
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPreviewModalOpen(false)}
+                  aria-label="Close document preview"
+                  style={{
+                    background: 'transparent',
+                    border: 'none',
+                    cursor: 'pointer',
+                    color: 'var(--color-text-secondary)',
+                  }}
+                >
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+
+            {loadingPreview ? (
+              <div
                 style={{
-                  background: 'transparent',
-                  border: 'none',
-                  cursor: 'pointer',
+                  padding: '48px 20px',
+                  textAlign: 'center',
+                  backgroundColor: 'var(--color-surface-muted)',
+                  border: '1px solid var(--color-border)',
+                  borderRadius: 'var(--radius-md)',
+                  fontSize: '13px',
                   color: 'var(--color-text-secondary)',
                 }}
               >
-                <X size={18} />
-              </button>
-            </div>
-
-            {previewInfo?.url ? (
-              previewInfo.mimeType === 'application/pdf' ? (
+                Loading original document from backend storage...
+              </div>
+            ) : activePreview?.url ? (
+              (activePreview.mimeType === 'application/pdf' || record.mime_type === 'application/pdf') ? (
                 <iframe
-                  src={previewInfo.url}
+                  src={activePreview.url}
                   title="Uploaded PDF document"
                   style={{ width: '100%', height: '500px', border: '1px solid var(--color-border)', borderRadius: '6px' }}
                 />
               ) : (
                 <img
-                  src={previewInfo.url}
+                  src={activePreview.url}
                   alt="Uploaded identity document"
                   style={{
                     width: '100%',
@@ -273,9 +345,7 @@ export default function VerificationResultPage({
                   color: 'var(--color-text-secondary)',
                 }}
               >
-                Original document preview is only available during the browser session in which the
-                file was uploaded. The backend API (<code className="font-mono">/api/v1/documents/{'{id}'}</code>)
-                currently returns document metadata only and does not expose a raw file download route.
+                {previewError || 'Original document file is unavailable.'}
               </div>
             )}
           </div>

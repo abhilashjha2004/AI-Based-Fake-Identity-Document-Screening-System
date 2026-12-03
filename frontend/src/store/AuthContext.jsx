@@ -42,6 +42,13 @@ export function AuthProvider({ children }) {
     return profile;
   }, []);
 
+  const demoLogin = useCallback(async (role = 'user') => {
+    const { user: profile } = await authService.demoLogin(role);
+    setUser(profile);
+    setAuthModalOpen(false);
+    return profile;
+  }, []);
+
   const register = useCallback(async (payload) => {
     const created = await authService.register(payload);
     // Automatically sign in after registration
@@ -78,6 +85,7 @@ export function AuthProvider({ children }) {
         openAuthModal,
         closeAuthModal,
         login,
+        demoLogin,
         register,
         logout,
         refreshProfile,

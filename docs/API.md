@@ -99,7 +99,13 @@ The backend exposes RESTful API endpoints organized under the `/api/v1` namespac
 - **Headers:** `Authorization: Bearer <access_token>`
 - **Response:** `200 OK` (Paginated list of user documents)
 
-### 3. Delete Document
+### 3. Download / Stream Stored Document File
+- **Method:** `GET`
+- **Path:** `/api/v1/documents/{doc_id}/file`
+- **Headers:** `Authorization: Bearer <access_token>`
+- **Response:** `200 OK` (Raw JPEG, PNG, or PDF binary stream for the authenticated owner)
+
+### 4. Delete Document
 - **Method:** `DELETE`
 - **Path:** `/api/v1/documents/{doc_id}`
 - **Headers:** `Authorization: Bearer <access_token>`

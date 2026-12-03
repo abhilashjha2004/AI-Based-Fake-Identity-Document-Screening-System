@@ -6,24 +6,32 @@ import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.core.database import init_db, close_mongo_connection
-from app.api.routes.auth import router as auth_router
+from app.core.config import settings
+from app.core.database import init_db, close_mongo_connection, get_database, db_manager
+from app.api.routes.auth import router as auth_router, seed_demo_users
 from app.api.routes.documents import router as documents_router
 from app.api.routes.screening import router as screening_router
 from app.api.routes.admin import router as admin_router
+from app.services.ml_service import ml_service
 
 logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup: Initialize MongoDB indexes and pool
     try:
         await init_db()
+        await seed_demo_users(get_database())
     except Exception as e:
-        logger.warning(f"MongoDB initialization at startup deferred: {e}")
+        logger.warning(f"Database initialization at startup deferred: {e}")
+
+    try:
+        ml_service.load_models()
+    except Exception as e:
+        logger.warning(f"ML model initialization deferred: {e}")
+
     yield
-    # Shutdown: Close MongoDB client connection pool
+
     try:
         await close_mongo_connection()
     except Exception as e:
@@ -31,21 +39,20 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="AI Fake Document Screening API",
+    title=settings.APP_NAME,
     description="AI-powered identity document forgery detection system",
-    version="1.0.0",
+    version=settings.APP_VERSION,
     lifespan=lifespan,
 )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://localhost:5173"],
+    allow_origins=settings.CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Register routers with v1 prefixes
 app.include_router(auth_router, prefix="/api/v1/auth", tags=["Auth"])
 app.include_router(documents_router, prefix="/api/v1/documents", tags=["Documents"])
 app.include_router(screening_router, prefix="/api/v1/screening", tags=["Screening"])
@@ -54,9 +61,10 @@ app.include_router(admin_router, prefix="/api/v1/admin", tags=["Admin"])
 
 @app.get("/")
 async def root():
-    return {"message": "AI Document Screening API is running", "version": "1.0.0"}
+    return {"message": "AI Document Screening API is running", "version": settings.APP_VERSION}
 
 
 @app.get("/health")
 async def health():
-    return {"status": "healthy", "database": "mongodb"}
+    db_label = "mongodb (local-fallback)" if db_manager.using_fallback else "mongodb"
+    return {"status": "healthy", "database": db_label}

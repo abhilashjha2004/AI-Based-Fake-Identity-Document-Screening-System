@@ -18,8 +18,9 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageEnhance
 
 ROOT = Path(__file__).resolve().parent
-DATA = ROOT / "data"
-MODELS = ROOT / "models"
+ML_ROOT = ROOT.parents[1]
+DATA = ML_ROOT / "data" / "datasets"
+MODELS = ML_ROOT / "saved_models"
 RESULTS = ROOT / "results"
 SIZE = (224, 224)
 SEED = 42
