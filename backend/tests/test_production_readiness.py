@@ -88,6 +88,12 @@ def test_settings_supports_mongo_uri_and_jwt_secret_aliases(monkeypatch):
     assert "https://verifai-dw530f2sb-abhilashjha2004-5226s-projects.vercel.app" in origins
     assert "*" not in origins
 
+    # Empty MONGO_URI must not shadow populated MONGODB_URL
+    monkeypatch.setenv("MONGO_URI", "")
+    monkeypatch.setenv("MONGODB_URL", "mongodb+srv://user:pass@fallback.example.net/")
+    s_empty_primary = Settings()
+    assert s_empty_primary.MONGODB_URL == "mongodb+srv://user:pass@fallback.example.net/"
+
 
 @pytest.mark.asyncio
 async def test_health_endpoint_checks_live_mongodb_ping(monkeypatch):

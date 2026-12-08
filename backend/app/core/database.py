@@ -58,7 +58,11 @@ def _activate_local_fallback() -> LocalMongoDatabase:
 def get_database():
     """Return the active MongoDB database instance (or local fallback if active)."""
     if db_manager.db is None:
-        get_client()
+        try:
+            get_client()
+        except Exception as e:
+            logger.warning(f"MongoDB client creation failed ({e}); using fallback store.")
+            return _activate_local_fallback()
     if db_manager.db is None:
         return _activate_local_fallback()
     return db_manager.db
@@ -75,7 +79,13 @@ async def init_db():
     Ensure MongoDB connectivity and indexes, falling back to LocalMongoDatabase
     when MongoDB is unavailable in local development.
     """
-    client = get_client()
+    try:
+        client = get_client()
+    except Exception as e:
+        logger.warning(f"MongoDB client configuration failed ({e}); switching to fallback.")
+        _activate_local_fallback()
+        return
+
     if client is not None and not db_manager.using_fallback:
         try:
             await client.admin.command("ping")

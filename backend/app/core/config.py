@@ -1,5 +1,6 @@
 import json
-from pydantic import AliasChoices, Field, field_validator
+import os
+from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from functools import lru_cache
 from typing import Any, List, Optional
@@ -89,6 +90,24 @@ class Settings(BaseSettings):
                 if cleaned and cleaned not in origins:
                     origins.append(cleaned)
         return origins
+
+    @model_validator(mode="after")
+    def _prefer_non_empty_env_aliases(self) -> "Settings":
+        """Ensure an empty string in one alias (e.g. MONGO_URI='') does not shadow a populated sibling."""
+        if not str(self.MONGODB_URL or "").strip():
+            fallback_uri = os.getenv("MONGO_URI", "").strip() or os.getenv("MONGODB_URL", "").strip()
+            self.MONGODB_URL = fallback_uri or "mongodb://localhost:27017"
+        else:
+            self.MONGODB_URL = str(self.MONGODB_URL).strip()
+
+        if not str(self.SECRET_KEY or "").strip():
+            fallback_secret = os.getenv("SECRET_KEY", "").strip() or os.getenv("JWT_SECRET", "").strip()
+            self.SECRET_KEY = fallback_secret or "change-this-in-production-use-openssl-rand-hex-32"
+
+        if not str(self.MONGODB_DB_NAME or "").strip():
+            fallback_db = os.getenv("MONGO_DB_NAME", "").strip() or os.getenv("MONGODB_DB_NAME", "").strip()
+            self.MONGODB_DB_NAME = fallback_db or "screening_db"
+        return self
 
     model_config = SettingsConfigDict(
         env_file=".env",
