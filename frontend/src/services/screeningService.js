@@ -39,6 +39,14 @@ export const adminService = {
     return apiRequest(`/api/v1/admin/users?page=${page}&limit=${limit}`, { method: 'GET' });
   },
 
+  async updateUser(userId, payload) {
+    return apiRequest(`/api/v1/admin/users/${encodeURIComponent(userId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+
   async listAllDocuments(page = 1, limit = 50) {
     return apiRequest(`/api/v1/admin/documents?page=${page}&limit=${limit}`, { method: 'GET' });
   },

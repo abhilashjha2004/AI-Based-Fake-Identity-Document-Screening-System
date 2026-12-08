@@ -7,7 +7,9 @@ function buildChecklistRows(record) {
   const hasResult = Boolean(record.has_screening_result);
   const hasOcr = Boolean(record.ocr_fields && Object.keys(record.ocr_fields).length > 0);
   const validationErrors = Array.isArray(record.validation_errors) ? record.validation_errors : [];
+  const formatErrors = validationErrors.filter((e) => e?.category !== 'checksum');
   const fraudIndicators = Array.isArray(record.fraud_indicators) ? record.fraud_indicators : [];
+  const summary = record.assessment_summary || null;
 
   const tamperingTypes = new Set([
     'metadata_software_anomaly',
@@ -20,19 +22,24 @@ function buildChecklistRows(record) {
     (f) => f.detected && tamperingTypes.has(String(f.type || '').toLowerCase())
   );
 
+  const ocrConf = summary?.ocr_confidence ?? record.ocr_confidence;
+  const hasUncertainties = Array.isArray(summary?.ocr_uncertainties) && summary.ocr_uncertainties.length > 0;
+
   const rows = [
     {
       id: 'ocr',
       check: 'OCR Extraction',
-      result: !hasResult ? 'Not Executed' : hasOcr ? 'Pass' : 'Fail',
-      tone: !hasResult ? 'neutral' : hasOcr ? 'success' : 'error',
+      result: !hasResult ? 'Not Executed' : !hasOcr ? 'Fail' : (typeof ocrConf === 'number' && ocrConf < 0.70) ? 'Low Confidence' : 'Pass',
+      tone: !hasResult ? 'neutral' : !hasOcr ? 'error' : (typeof ocrConf === 'number' && ocrConf < 0.70) || hasUncertainties ? 'warning' : 'success',
       summary: !hasResult
         ? 'OCR extraction has not been executed by the backend worker.'
         : hasOcr
-        ? `Extracted ${Object.keys(record.ocr_fields).length} fields from document.`
+        ? `Extracted ${Object.keys(record.ocr_fields).length} fields${typeof ocrConf === 'number' ? ` (OCR confidence ${(ocrConf * 100).toFixed(0)}%)` : ''}.`
         : 'OCR extraction did not return readable fields.',
       details: hasResult
-        ? `OCR validation score: ${
+        ? `Raw OCR confidence: ${
+            typeof ocrConf === 'number' ? `${(ocrConf * 100).toFixed(1)}%` : 'Not provided'
+          } | Validation score: ${
             typeof record.ocr_validation_score === 'number'
               ? `${(record.ocr_validation_score * 100).toFixed(1)}%`
               : 'Not provided'
@@ -44,21 +51,21 @@ function buildChecklistRows(record) {
       check: 'Format Validation',
       result: !hasResult || !hasOcr
         ? 'Not Executed'
-        : validationErrors.length === 0
+        : formatErrors.length === 0
         ? 'Pass'
         : 'Fail',
-      tone: !hasResult || !hasOcr ? 'neutral' : validationErrors.length === 0 ? 'success' : 'error',
+      tone: !hasResult || !hasOcr ? 'neutral' : formatErrors.length === 0 ? 'success' : 'error',
       summary: !hasResult || !hasOcr
         ? 'Awaiting readable OCR fields for format validation.'
-        : validationErrors.length === 0
-        ? 'No field format or pattern violations recorded.'
-        : `${validationErrors.length} format or validation error(s) detected.`,
+        : formatErrors.length === 0
+        ? 'Field formats and regex patterns match expected structure.'
+        : `${formatErrors.length} field format error(s) detected.`,
       details:
         !hasOcr
           ? 'Format rules require at least one extracted OCR field.'
-          : validationErrors.length > 0
-          ? validationErrors.map((e) => `${e.field || 'Field'}: ${e.error || JSON.stringify(e)}`).join(' | ')
-          : 'Matches pattern rules defined for this document category.',
+          : formatErrors.length > 0
+          ? formatErrors.map((e) => `${e.field || 'Field'}: ${e.error || JSON.stringify(e)}`).join(' | ')
+          : 'Matches structural pattern rules defined for this document category (evaluated separately from checksum).',
     },
     {
       id: 'tampering',
@@ -91,25 +98,41 @@ function buildChecklistRows(record) {
       String(f.type || '').toLowerCase().includes('checksum') ||
       String(f.type || '').toLowerCase().includes('mrz')
     );
+    const csStatus = summary?.checksum_status || checksumIndicator?.status;
+    const csResult = !hasResult
+      ? 'Not Executed'
+      : csStatus === 'not_applicable'
+      ? 'Not Applicable'
+      : csStatus === 'uncertain'
+      ? 'Uncertain (OCR)'
+      : csStatus === 'pass' || (checksumIndicator && !checksumIndicator.detected)
+      ? 'Pass'
+      : csStatus === 'fail' || checksumIndicator?.detected
+      ? 'Fail'
+      : hasOcr
+      ? 'Not Applicable'
+      : 'Not Executed';
+    const csTone =
+      csResult === 'Pass'
+        ? 'success'
+        : csResult === 'Fail'
+        ? 'error'
+        : csResult === 'Uncertain (OCR)'
+        ? 'warning'
+        : 'neutral';
     rows.push({
       id: 'checksum',
       check: 'Algorithmic Checksum',
-      result: checksumIndicator
-        ? checksumIndicator.detected
-          ? 'Fail'
-          : 'Pass'
-        : hasResult && hasOcr
-        ? 'Not Applicable'
-        : 'Not Executed',
-      tone: checksumIndicator
-        ? checksumIndicator.detected
-          ? 'error'
-          : 'success'
-        : 'neutral',
-      summary: checksumIndicator
-        ? checksumIndicator.description || 'Checksum rule evaluated.'
-        : 'No dedicated checksum output returned for this screening record.',
-      details: 'Evaluated independently of visual tampering analysis.',
+      result: csResult,
+      tone: csTone,
+      summary:
+        checksumIndicator?.description ||
+        (csResult === 'Not Applicable'
+          ? '12-digit number not present on this scan (masked Aadhaar, VID, or back side).'
+          : csResult === 'Uncertain (OCR)'
+          ? 'Checksum could not be confirmed reliably due to OCR uncertainty.'
+          : 'Verhoeff / MRZ algorithmic checksum evaluation.'),
+      details: 'Evaluated independently of format validation and visual tampering analysis.',
     });
   }
 

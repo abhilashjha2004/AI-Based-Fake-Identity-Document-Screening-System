@@ -30,9 +30,11 @@ async def execute_and_store_screening(
         "confidence_score": analysis["confidence_score"],
         "forgery_score": analysis["forgery_score"],
         "ocr_validation_score": analysis.get("ocr_validation_score"),
+        "ocr_confidence": analysis.get("ocr_confidence"),
         "ocr_fields": analysis.get("ocr_fields") or {},
         "fraud_indicators": analysis.get("fraud_indicators") or [],
         "validation_errors": analysis.get("validation_errors") or [],
+        "assessment_summary": analysis.get("assessment_summary"),
         "processing_time_ms": analysis.get("processing_time_ms"),
     }
     if existing_result and existing_result.get("_id"):

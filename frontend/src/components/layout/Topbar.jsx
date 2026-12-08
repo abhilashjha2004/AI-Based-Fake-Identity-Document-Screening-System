@@ -11,6 +11,7 @@ const ROUTE_TITLES = {
   standards: { section: 'Compliance', title: 'Document Standards' },
   analytics: { section: 'Insights', title: 'Analytics' },
   'audit-logs': { section: 'Compliance', title: 'Audit Logs' },
+  admin: { section: 'Administration', title: 'Admin Console' },
   settings: { section: 'System', title: 'Settings' },
   support: { section: 'Resources', title: 'Help & Support' },
 };

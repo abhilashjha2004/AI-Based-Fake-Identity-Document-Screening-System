@@ -22,6 +22,8 @@ class ScreeningResult(BaseModel):
     confidence_score: float  # 0.0–1.0
     forgery_score: Optional[float] = None        # from CNN model
     ocr_validation_score: Optional[float] = None # from validator
+    ocr_confidence: Optional[float] = None       # raw OCR confidence (0.0–1.0)
+    assessment_summary: Optional[Dict[str, Any]] = None  # explainable breakdown & review status
 
     # Structured JSON results
     ocr_fields: Optional[Dict[str, Any]] = None

@@ -87,7 +87,14 @@ class OCRExtractor:
                 self.active_engine = "rapidocr"
                 return
             except Exception as e:
-                logger.info(f"RapidOCR unavailable: {e}")
+                logger.info(f"rapidocr_onnxruntime unavailable: {e}")
+            try:
+                from rapidocr import RapidOCR
+                self.reader = RapidOCR()
+                self.active_engine = "rapidocr"
+                return
+            except Exception as e:
+                logger.info(f"rapidocr unavailable: {e}")
 
         if self.engine in ("auto", "easyocr"):
             try:
@@ -179,21 +186,34 @@ class OCRExtractor:
                 import numpy as np
                 if not isinstance(img_input, (str, Path, np.ndarray)):
                     img_input = np.asarray(img_input)
-                result, _ = self.reader(img_input)
-                if result:
-                    for item in result:
-                        if len(item) >= 3:
-                            bbox, text, conf = item[0], str(item[1]).strip(), float(item[2])
-                            ys = [pt[1] for pt in bbox]
-                            xs = [pt[0] for pt in bbox]
-                            ocr_results.append({
-                                "text": text,
-                                "confidence": conf,
-                                "bbox": bbox,
-                                "cx": sum(xs) / len(xs),
-                                "cy": sum(ys) / len(ys),
-                                "h": max(1.0, max(ys) - min(ys)),
-                            })
+                raw_out = self.reader(img_input)
+                items = []
+                if isinstance(raw_out, tuple):
+                    result = raw_out[0]
+                    if result:
+                        for item in result:
+                            if len(item) >= 3:
+                                items.append((item[0], str(item[1]).strip(), float(item[2])))
+                elif hasattr(raw_out, "boxes") and hasattr(raw_out, "txts"):
+                    boxes = raw_out.boxes if raw_out.boxes is not None else []
+                    txts = raw_out.txts or []
+                    scores = raw_out.scores or [1.0] * len(txts)
+                    for bbox, txt, conf in zip(boxes, txts, scores):
+                        bbox_list = bbox.tolist() if hasattr(bbox, "tolist") else list(bbox)
+                        items.append((bbox_list, str(txt).strip(), float(conf)))
+
+                if items:
+                    for bbox, text, conf in items:
+                        ys = [pt[1] for pt in bbox]
+                        xs = [pt[0] for pt in bbox]
+                        ocr_results.append({
+                            "text": text,
+                            "confidence": conf,
+                            "bbox": bbox,
+                            "cx": sum(xs) / len(xs),
+                            "cy": sum(ys) / len(ys),
+                            "h": max(1.0, max(ys) - min(ys)),
+                        })
                     raw_text = "\n".join(_merge_ocr_boxes_by_row(ocr_results))
             except Exception as e:
                 logger.warning(f"RapidOCR extraction error: {e}")
@@ -250,12 +270,22 @@ class OCRExtractor:
                 target = img_data if img_data is not None else str(path)
                 raw_text, ocr_results = self._run_ocr_on_image(target)
 
-        fields = self._parse_fields(raw_text, document_type, ocr_results=ocr_results)
+        ocr_meta: Dict[str, Any] = {}
+        fields = self._parse_fields(
+            raw_text,
+            document_type,
+            ocr_results=ocr_results,
+            ocr_meta=ocr_meta,
+        )
         clean_results = [{"text": r["text"], "confidence": r["confidence"]} for r in ocr_results]
+        confidences = [float(r["confidence"]) for r in ocr_results if isinstance(r.get("confidence"), (int, float))]
+        if confidences and "overall_confidence" not in ocr_meta:
+            ocr_meta["overall_confidence"] = round(sum(confidences) / len(confidences), 4)
         return {
             "fields": fields,
             "raw_text": raw_text,
             "ocr_results": clean_results,
+            "ocr_meta": ocr_meta,
             "engine_used": engine_used,
             "ocr_available": engine_used is not None,
         }
@@ -265,8 +295,14 @@ class OCRExtractor:
         raw_text: str,
         document_type: str,
         ocr_results: Optional[List[Dict[str, Any]]] = None,
+        ocr_meta: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Map extracted text into structured Indian identity document fields."""
+        if ocr_meta is None:
+            ocr_meta = {}
+        ocr_meta.setdefault("field_confidences", {})
+        ocr_meta.setdefault("ocr_uncertainties", [])
+
         if not raw_text or not raw_text.strip():
             return {}
 
@@ -314,13 +350,149 @@ class OCRExtractor:
 
         # 3. Document-specific identifiers
         if document_type in ("aadhaar", "unknown"):
-            aadhaar_candidates = re.findall(r"(?<!\d)(\d{4}\s*\d{4}\s*\d{4})(?!\d)", raw_text)
-            if not aadhaar_candidates:
-                collapsed = re.sub(r"(\d)\s*\n\s*(\d)", r"\1 \2", raw_text)
-                aadhaar_candidates = re.findall(r"(?<!\d)(\d{4}\s*\d{4}\s*\d{4})(?!\d)", collapsed)
-            if aadhaar_candidates:
-                digits = re.sub(r"\s+", "", aadhaar_candidates[0])
-                fields["aadhaar_number"] = f"{digits[:4]} {digits[4:8]} {digits[8:12]}"
+            # Detect Aadhaar front vs back side hints
+            has_back_markers = any(
+                kw in text_upper
+                for kw in ("ADDRESS", "C/O", "S/O", "W/O", "D/O", "HELP@UIDAI", "WWW.UIDAI", "1947", "PIN")
+            )
+            has_front_markers = any(
+                kw in text_upper
+                for kw in ("DOB", "D.O.B", "YEAR OF BIRTH", "MALE", "FEMALE", "TRANSGENDER")
+            )
+            if has_front_markers and has_back_markers:
+                ocr_meta["aadhaar_side"] = "both"
+            elif has_back_markers and not has_front_markers:
+                ocr_meta["aadhaar_side"] = "back"
+            elif has_front_markers:
+                ocr_meta["aadhaar_side"] = "front"
+            else:
+                ocr_meta["aadhaar_side"] = "unknown"
+
+            # Identify 16-digit Virtual IDs (VID) separately so their prefix is never mistaken for a 12-digit Aadhaar
+            vid_matches = re.findall(r"(?<!\d)(\d{4}[ \t-]*\d{4}[ \t-]*\d{4}[ \t-]*\d{4})(?!\d)", raw_text)
+            if vid_matches:
+                vid_digits = re.sub(r"\D+", "", vid_matches[0])
+                ocr_meta["virtual_id"] = f"{vid_digits[:4]} {vid_digits[4:8]} {vid_digits[8:12]} {vid_digits[12:16]}"
+
+            # Identify masked Aadhaar (e.g., XXXX XXXX 1234 or **** **** 1234)
+            masked_match = re.search(r"\b([X*]{4}[ \t-]+[X*]{4}[ \t-]+\d{4})\b", text_upper)
+            if masked_match:
+                ocr_meta["aadhaar_masked"] = re.sub(r"\s+", " ", masked_match.group(1)).strip()
+
+            # Scrub 16-digit VIDs, Enrolment IDs (XXXX/XXXXX/XXXXX), and labeled VID/helpline lines before 12-digit scan
+            vid_span_pattern = re.compile(r"(?<!\d)\d{4}[ \t-]*\d{4}[ \t-]*\d{4}[ \t-]*\d{4}(?!\d)")
+            enrol_span_pattern = re.compile(r"\b\d{4}/\d{5}/\d{5}\b")
+            scrubbed_lines = []
+            for ln in lines:
+                ln_upper = ln.upper()
+                if any(tag in ln_upper for tag in ("VID", "VIRTUAL ID", "ENROL", "ENROLL", "1800", "HELPLINE")):
+                    continue
+                ln_clean = vid_span_pattern.sub(" ", ln)
+                ln_clean = enrol_span_pattern.sub(" ", ln_clean)
+                scrubbed_lines.append((ln, ln_clean))
+
+            # Match 12-digit Aadhaar candidates strictly excluding 16-digit VIDs and Enrolment IDs
+            aadhaar_pattern = re.compile(r"(?<!\d)(?<!/)(\d{4}[ \t-]*\d{4}[ \t-]*\d{4})(?!(?:[ \t-]*\d{4})|\d|/)")
+            candidate_entries: List[Dict[str, Any]] = []
+
+            for ln, ln_clean in scrubbed_lines:
+                ln_upper = ln.upper()
+                for m in aadhaar_pattern.finditer(ln_clean):
+                    digits = re.sub(r"\D+", "", m.group(1))
+                    if len(digits) != 12:
+                        continue
+                    formatted = f"{digits[:4]} {digits[4:8]} {digits[8:12]}"
+                    # Find closest OCR box confidence for this line
+                    tok_conf = conf_by_text.get(ln_upper)
+                    if tok_conf is None and ocr_results:
+                        matching_confs = [
+                            float(item.get("confidence", 1.0))
+                            for item in ocr_results
+                            if item.get("text") and (
+                                item["text"].strip().upper() in ln_upper
+                                or any(part in item["text"] for part in (digits[:4], digits[4:8], digits[8:12]))
+                            )
+                        ]
+                        tok_conf = min(matching_confs) if matching_confs else None
+                    candidate_entries.append({
+                        "value": formatted,
+                        "digits": digits,
+                        "confidence": round(tok_conf, 4) if tok_conf is not None else None,
+                        "line": ln,
+                        "leading_valid": digits[0] not in ("0", "1"),
+                    })
+
+            if not candidate_entries and scrubbed_lines:
+                collapsed = re.sub(r"(\d)\s*\n\s*(\d)", r"\1 \2", "\n".join(clean for _, clean in scrubbed_lines))
+                for m in aadhaar_pattern.finditer(collapsed):
+                    digits = re.sub(r"\D+", "", m.group(1))
+                    if len(digits) == 12:
+                        candidate_entries.append({
+                            "value": f"{digits[:4]} {digits[4:8]} {digits[8:12]}",
+                            "digits": digits,
+                            "confidence": None,
+                            "line": m.group(0),
+                            "leading_valid": digits[0] not in ("0", "1"),
+                        })
+
+            if candidate_entries:
+                from ml.models.ocr_pipeline.validator import verhoeff_checksum_valid
+
+                # Prefer candidates that have valid leading digit (2-9) and valid Verhoeff (if multiple exist),
+                # then highest OCR confidence, preserving original OCR digits without silent mutation.
+                ranked = sorted(
+                    candidate_entries,
+                    key=lambda c: (
+                        1 if (c["leading_valid"] and verhoeff_checksum_valid(c["digits"])) else 0,
+                        1 if c["leading_valid"] else 0,
+                        c["confidence"] if c["confidence"] is not None else 0.85,
+                    ),
+                    reverse=True,
+                )
+                chosen = ranked[0]
+                fields["aadhaar_number"] = chosen["value"]
+                ocr_meta["aadhaar_candidates"] = candidate_entries
+                if chosen["confidence"] is not None:
+                    ocr_meta["field_confidences"]["aadhaar_number"] = chosen["confidence"]
+                    if chosen["confidence"] < 0.85:
+                        ocr_meta["ocr_uncertainties"].append(
+                            f"Low OCR confidence ({chosen['confidence']:.2f}) on extracted Aadhaar number; manual verification advised."
+                        )
+            else:
+                # Preserve ambiguous/truncated OCR Aadhaar-like tokens without silent character substitution
+                ambiguous_matches = re.findall(
+                    r"(?<!\w)([0-9OIlSBZ]{4}[ \t-]+[0-9OIlSBZ]{4}[ \t-]+[0-9OIlSBZ]{4})(?!\w)",
+                    raw_text,
+                )
+                ambiguous_tokens = [
+                    tok for tok in ambiguous_matches
+                    if sum(ch.isdigit() for ch in tok) >= 8 and any(ch in "OIlSBZ" for ch in tok)
+                ]
+                if ambiguous_tokens:
+                    ocr_meta["ambiguous_aadhaar_tokens"] = ambiguous_tokens
+                    ocr_meta["ocr_uncertainties"].append(
+                        f"OCR extracted Aadhaar-like sequence containing ambiguous characters ({ambiguous_tokens[0]}); original output preserved for manual review."
+                    )
+                else:
+                    # Check for truncated 9-11 digit Aadhaar-like sequence
+                    trunc_matches = re.findall(r"(?<!\d)(\d{4}[ \t-]+\d{4}[ \t-]+\d{1,3})(?!\d)", raw_text)
+                    if trunc_matches:
+                        ocr_meta["truncated_aadhaar_tokens"] = trunc_matches
+                        ocr_meta["ocr_uncertainties"].append(
+                            f"Extracted Aadhaar-like digit sequence appears truncated ({trunc_matches[0]}); manual verification required."
+                        )
+                    elif ocr_meta.get("aadhaar_masked"):
+                        ocr_meta["ocr_uncertainties"].append(
+                            f"Masked Aadhaar detected ({ocr_meta['aadhaar_masked']}); full 12-digit number is not visible for Verhoeff verification."
+                        )
+                    elif ocr_meta.get("virtual_id") and document_type == "aadhaar":
+                        ocr_meta["ocr_uncertainties"].append(
+                            f"16-digit Virtual ID ({ocr_meta['virtual_id']}) detected without an unmasked 12-digit Aadhaar number."
+                        )
+                    elif ocr_meta.get("aadhaar_side") == "back" and document_type == "aadhaar":
+                        ocr_meta["ocr_uncertainties"].append(
+                            "Image appears to be the back side of an Aadhaar card; 12-digit Aadhaar number not extracted."
+                        )
 
         pan_match = re.search(r"\b([A-Z]{5}[0-9]{4}[A-Z])\b", text_upper)
         if pan_match and document_type in ("pan", "unknown"):

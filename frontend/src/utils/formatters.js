@@ -123,6 +123,9 @@ export function getStatusMeta(statusKey) {
  */
 export function resolveRiskScore(record) {
   if (!record) return null;
+  if (typeof record.assessment_summary?.risk_score_percent === 'number') {
+    return record.assessment_summary.risk_score_percent / 100;
+  }
   const hasForgery = typeof record.forgery_score === 'number';
   const hasConfidence = typeof record.confidence_score === 'number';
   if (hasForgery && hasConfidence) {

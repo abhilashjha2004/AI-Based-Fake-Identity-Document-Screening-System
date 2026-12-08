@@ -50,13 +50,31 @@ _VERHOEFF_P = (
     (7, 0, 4, 6, 9, 1, 3, 2, 5, 8),
 )
 
+_VERHOEFF_INV = (0, 4, 3, 2, 1, 5, 6, 7, 8, 9)
+
+
+def compute_verhoeff_check_digit(partial_digits: str) -> str:
+    """Compute the Verhoeff check digit for a numeric string (without check digit)."""
+    if partial_digits is None:
+        raise ValueError("Input cannot be None")
+    cleaned = re.sub(r"\s+", "", str(partial_digits).strip())
+    if not cleaned or not cleaned.isdigit():
+        raise ValueError("Input must contain only digits and optional whitespace")
+    c = 0
+    for idx, ch in enumerate(reversed(cleaned)):
+        c = _VERHOEFF_D[c][_VERHOEFF_P[(idx + 1) % 8][int(ch)]]
+    return str(_VERHOEFF_INV[c])
+
 
 def verhoeff_checksum_valid(digits: str) -> bool:
-    """Verify a numeric string against the Verhoeff check-digit algorithm."""
-    if not digits or not digits.isdigit():
+    """Verify a numeric string (spaces allowed) against the Verhoeff check-digit algorithm."""
+    if digits is None:
+        return False
+    cleaned = re.sub(r"\s+", "", str(digits).strip())
+    if not cleaned or not cleaned.isdigit():
         return False
     c = 0
-    for idx, ch in enumerate(reversed(digits)):
+    for idx, ch in enumerate(reversed(cleaned)):
         c = _VERHOEFF_D[c][_VERHOEFF_P[idx % 8][int(ch)]]
     return c == 0
 
@@ -129,16 +147,29 @@ class FieldValidator:
             "voter_id": ("voter_id_number", self._validate_voter_id_field),
         }
 
+        format_errors: List[Dict[str, str]] = []
+
         if doc_type in id_dispatch:
             primary_key, validator_fn = id_dispatch[doc_type]
             raw_val = fields.get(primary_key) or fields.get("id_number")
             if raw_val:
-                ok, err, chk = validator_fn(str(raw_val), fields)
-                field_results[primary_key] = {"valid": ok, "error": err}
+                res_tuple = validator_fn(str(raw_val), fields)
+                ok, err, chk = res_tuple[0], res_tuple[1], res_tuple[2]
+                fmt_ok = res_tuple[3] if len(res_tuple) > 3 else ok
+                field_results[primary_key] = {
+                    "valid": ok,
+                    "format_valid": fmt_ok,
+                    "checksum_passed": chk,
+                    "error": err,
+                }
                 if chk is not None:
                     checksum_passed = chk
                 if not ok and err:
-                    validation_errors.append({"field": primary_key, "error": err})
+                    category = "checksum" if (fmt_ok and chk is False) else "format"
+                    err_entry = {"field": primary_key, "error": err, "category": category}
+                    validation_errors.append(err_entry)
+                    if category == "format":
+                        format_errors.append(err_entry)
                     if chk is False:
                         anomalies.append(f"Checksum validation failed for {primary_key}")
 
@@ -146,17 +177,21 @@ class FieldValidator:
         dob_val = fields.get("dob")
         if dob_val:
             dob_ok, dob_err = self._validate_dob(str(dob_val))
-            field_results["dob"] = {"valid": dob_ok, "error": dob_err}
+            field_results["dob"] = {"valid": dob_ok, "format_valid": dob_ok, "error": dob_err}
             if not dob_ok and dob_err:
-                validation_errors.append({"field": "dob", "error": dob_err})
+                err_entry = {"field": "dob", "error": dob_err, "category": "format"}
+                validation_errors.append(err_entry)
+                format_errors.append(err_entry)
 
         # Validate expiry / validity date if present
         for exp_key in ("expiry_date", "validity"):
             if fields.get(exp_key):
                 exp_ok, exp_err = self._validate_expiry(str(fields[exp_key]))
-                field_results[exp_key] = {"valid": exp_ok, "error": exp_err}
+                field_results[exp_key] = {"valid": exp_ok, "format_valid": exp_ok, "error": exp_err}
                 if not exp_ok and exp_err:
-                    validation_errors.append({"field": exp_key, "error": exp_err})
+                    err_entry = {"field": exp_key, "error": exp_err, "category": "format"}
+                    validation_errors.append(err_entry)
+                    format_errors.append(err_entry)
 
         # Cross-field PAN 5th-character surname correspondence check
         if doc_type == "pan" and fields.get("pan_number") and fields.get("name"):
@@ -173,41 +208,44 @@ class FieldValidator:
                         f"surname initial '{surname_initial}'"
                     )
                     anomalies.append(msg)
-                    validation_errors.append({"field": "pan_number", "error": msg})
-                    field_results["pan_number"] = {"valid": False, "error": msg}
+                    validation_errors.append({"field": "pan_number", "error": msg, "category": "cross_field"})
+                    field_results["pan_number"] = {"valid": False, "format_valid": True, "checksum_passed": False, "error": msg}
                     checksum_passed = False
 
         if not field_results:
             score = 0.0
             is_valid = False
+            format_valid = False
         else:
             passed = sum(1 for item in field_results.values() if item["valid"])
             score = round(passed / len(field_results), 4)
             is_valid = len(validation_errors) == 0
+            format_valid = len(format_errors) == 0
 
         return {
             "is_valid": is_valid,
+            "format_valid": format_valid,
             "score": score,
             "field_results": field_results,
             "validation_errors": validation_errors,
+            "format_errors": format_errors,
             "anomalies": anomalies,
             "checksum_passed": checksum_passed,
         }
 
     def _validate_aadhaar_field(
         self, value: str, _fields: dict
-    ) -> Tuple[bool, Optional[str], Optional[bool]]:
+    ) -> Tuple[bool, Optional[str], Optional[bool], bool]:
         cleaned = value.strip()
         digits = re.sub(r"\s+", "", cleaned)
         if not re.match(r"^\d{12}$", digits):
-            return False, "Aadhaar number must contain 12 digits (XXXX XXXX XXXX)", False
+            return False, "Aadhaar number must contain 12 digits (XXXX XXXX XXXX)", False, False
         if digits[0] in ("0", "1"):
-            return False, "Aadhaar number cannot start with 0 or 1", False
+            return False, "Aadhaar number cannot start with 0 or 1", False, False
+        # Format (12 numeric digits, valid leading digit 2-9) is distinct from Verhoeff checksum
         if not verhoeff_checksum_valid(digits):
-            return False, "Aadhaar Verhoeff check digit verification failed", False
-        if not re.match(PATTERNS["aadhaar_number"], cleaned):
-            return True, None, True
-        return True, None, True
+            return False, "Aadhaar Verhoeff check digit verification failed", False, True
+        return True, None, True, True
 
     def _validate_pan_field(
         self, value: str, _fields: dict

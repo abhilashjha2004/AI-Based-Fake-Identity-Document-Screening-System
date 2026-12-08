@@ -59,3 +59,7 @@ backend/uploads/
 # Logs
 *.log
 logs/
+
+# Vite cache
+frontend/.vite/
+

@@ -7,6 +7,7 @@ import {
   BarChart3,
   ClipboardList,
   Settings,
+  ShieldAlert,
   HelpCircle,
   LogOut,
   LogIn,
@@ -53,7 +54,7 @@ export default function Sidebar({
   mobileOpen,
   onCloseMobile,
 }) {
-  const { user, isAuthenticated, logout, openAuthModal } = useAuth();
+  const { user, isAuthenticated, isAdmin, logout, openAuthModal } = useAuth();
 
   const handleNavClick = (id) => {
     onNavigate(id);
@@ -171,7 +172,10 @@ export default function Sidebar({
 
         {/* Navigation Links */}
         <nav style={{ flex: 1, padding: '16px 12px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-          {NAV_ITEMS.map((item) => {
+          {[
+            ...NAV_ITEMS,
+            ...(isAdmin ? [{ id: 'admin', label: 'Admin Console', icon: ShieldAlert }] : []),
+          ].map((item) => {
             const Icon = item.icon;
             const active =
               currentRoute === item.id ||
