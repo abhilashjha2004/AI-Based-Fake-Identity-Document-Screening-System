@@ -15,6 +15,7 @@ from app.core.security import get_current_user_id
 from app.models.document import DocumentStatus
 from app.models.screening_result import ScreeningResult, Verdict
 from app.services.screening_service import execute_and_store_screening
+from app.services.storage_service import storage_service
 
 router = APIRouter()
 
@@ -46,7 +47,8 @@ async def analyze_document(
     if not doc_record:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
 
-    file_path = doc_record.get("file_path")
+    restored_path = await storage_service.ensure_local_file(doc_record, db=db)
+    file_path = str(restored_path) if restored_path else None
     if not file_path or not Path(file_path).exists():
         await db["documents"].update_one(
             {"_id": target_doc_id},

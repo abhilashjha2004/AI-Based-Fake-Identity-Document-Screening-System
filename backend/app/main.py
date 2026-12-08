@@ -19,9 +19,14 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if settings.ENVIRONMENT.lower() == "production" and settings.SECRET_KEY == "change-this-in-production-use-openssl-rand-hex-32":
+        logger.warning("SECURITY WARNING: Default SECRET_KEY detected in production environment.")
+
     try:
         await init_db()
         await seed_demo_users(get_database())
+        if settings.ENVIRONMENT.lower() == "production" and db_manager.using_fallback:
+            logger.warning("MongoDB connection unavailable in production; running on ephemeral local fallback.")
     except Exception as e:
         logger.warning(f"Database initialization at startup deferred: {e}")
 
@@ -47,7 +52,8 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.CORS_ORIGINS,
+    allow_origins=settings.get_cors_origins(),
+    allow_origin_regex=settings.CORS_ORIGIN_REGEX,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
