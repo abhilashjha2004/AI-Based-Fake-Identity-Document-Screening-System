@@ -1,7 +1,13 @@
 import inspect
 import logging
+import re
 from typing import Optional
 from pymongo import ASCENDING
+
+try:
+    import certifi
+except ImportError:
+    certifi = None
 
 try:
     from pymongo import AsyncMongoClient
@@ -17,10 +23,18 @@ from app.core.local_db import LocalMongoDatabase
 logger = logging.getLogger(__name__)
 
 
+def _mask_mongo_uri(uri: str) -> str:
+    """Redact username/password from a MongoDB URI before logging."""
+    if not uri:
+        return "<empty>"
+    return re.sub(r"://([^/@:]+):([^/@]+)@", r"://***:***@", uri)
+
+
 class MongoDBManager:
     client: Optional[AsyncMongoClient] = None
     db = None
     using_fallback: bool = False
+    last_error: Optional[str] = None
 
 
 db_manager = MongoDBManager()
@@ -29,27 +43,31 @@ db_manager = MongoDBManager()
 def get_client() -> Optional[AsyncMongoClient]:
     """Return the global AsyncMongoClient instance, initializing if necessary."""
     if db_manager.client is None and AsyncMongoClient is not None and not db_manager.using_fallback:
-        is_atlas_or_prod = (
-            settings.MONGODB_URL.startswith("mongodb+srv://")
-            or settings.ENVIRONMENT.lower() == "production"
-        )
+        is_srv = settings.MONGODB_URL.startswith("mongodb+srv://")
+        is_atlas_or_prod = is_srv or settings.ENVIRONMENT.lower() == "production"
         timeout_ms = 10000 if is_atlas_or_prod else 2500
+        kwargs = {"serverSelectionTimeoutMS": timeout_ms}
+        if is_srv and certifi is not None:
+            kwargs["tlsCAFile"] = certifi.where()
         db_manager.client = AsyncMongoClient(
             settings.MONGODB_URL,
-            serverSelectionTimeoutMS=timeout_ms,
+            **kwargs,
         )
         db_manager.db = db_manager.client[settings.MONGODB_DB_NAME]
     return db_manager.client
 
 
-def _activate_local_fallback() -> LocalMongoDatabase:
+def _activate_local_fallback(reason: Optional[str] = None) -> LocalMongoDatabase:
+    if reason:
+        db_manager.last_error = reason
     if not isinstance(db_manager.db, LocalMongoDatabase):
         db_manager.client = None
         db_manager.db = LocalMongoDatabase()
         db_manager.using_fallback = True
         logger.warning(
-            "MongoDB is unreachable at %s; using persistent local store at %s",
-            settings.MONGODB_URL,
+            "MongoDB is unreachable at %s (%s); using persistent local store at %s",
+            _mask_mongo_uri(settings.MONGODB_URL),
+            reason or "connection_failed",
             db_manager.db.storage_path,
         )
     return db_manager.db
@@ -82,8 +100,9 @@ async def init_db():
     try:
         client = get_client()
     except Exception as e:
-        logger.warning(f"MongoDB client configuration failed ({e}); switching to fallback.")
-        _activate_local_fallback()
+        err_name = type(e).__name__
+        logger.warning(f"MongoDB client configuration failed ({err_name}); switching to fallback.")
+        _activate_local_fallback(reason=err_name)
         return
 
     if client is not None and not db_manager.using_fallback:
@@ -99,18 +118,22 @@ async def init_db():
             await db["screening_results"].create_index([("user_id", ASCENDING)])
             await db["screening_results"].create_index([("verdict", ASCENDING)])
             await db["screening_results"].create_index([("created_at", -1)])
+            db_manager.last_error = None
             logger.info("MongoDB collections and indexes initialized successfully.")
             return
         except Exception as e:
-            logger.warning(f"MongoDB startup check failed ({e}); switching to local persistent fallback.")
+            err_name = type(e).__name__
+            logger.warning(f"MongoDB startup check failed ({err_name}); switching to local persistent fallback.")
             try:
                 res = client.close()
                 if inspect.isawaitable(res):
                     await res
             except Exception:
                 pass
+            _activate_local_fallback(reason=err_name)
+            return
 
-    _activate_local_fallback()
+    _activate_local_fallback(reason="client_unavailable")
 
 
 async def close_mongo_connection():

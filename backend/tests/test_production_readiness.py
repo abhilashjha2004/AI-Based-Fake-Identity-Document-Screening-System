@@ -130,3 +130,12 @@ async def test_health_endpoint_checks_live_mongodb_ping(monkeypatch):
     assert isinstance(res_prod_fb, JSONResponse)
     assert res_prod_fb.status_code == 503
 
+
+def test_mask_mongo_uri_redacts_credentials():
+    from app.core.database import _mask_mongo_uri
+
+    masked = _mask_mongo_uri("mongodb+srv://alice:s3cr3tPass@cluster0.mongodb.net/verifai")
+    assert "alice" not in masked
+    assert "s3cr3tPass" not in masked
+    assert "cluster0.mongodb.net" in masked
+

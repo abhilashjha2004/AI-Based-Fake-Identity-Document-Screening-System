@@ -83,6 +83,7 @@ async def health():
                     "database": "mongodb (local-fallback)",
                     "database_name": settings.MONGODB_DB_NAME,
                     "connected": False,
+                    "reason": db_manager.last_error or "fallback_active",
                 },
             )
         return {
