@@ -46,6 +46,7 @@ class OCRService:
             "ocr_available": extraction.get("ocr_available", False),
             "validation": validation,
             "text_anomalies": text_anomalies,
+            "ocr_meta": extraction.get("ocr_meta", {}),
         }
 
 

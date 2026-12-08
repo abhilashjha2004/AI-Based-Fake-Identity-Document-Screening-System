@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { AuthProvider } from './store/AuthContext';
+import { AuthProvider, useAuth } from './store/AuthContext';
 import { AppProvider } from './store/AppContext';
 import { ToastProvider } from './components/common/Toast';
 import AppLayout from './components/layout/AppLayout';
@@ -14,6 +14,7 @@ import AnalyticsPage from './pages/AnalyticsPage';
 import AuditLogsPage from './pages/AuditLogsPage';
 import SettingsPage from './pages/SettingsPage';
 import SupportPage from './pages/SupportPage';
+import AdminPage from './pages/AdminPage';
 
 const VALID_ROUTES = [
   'overview',
@@ -23,6 +24,7 @@ const VALID_ROUTES = [
   'standards',
   'analytics',
   'audit-logs',
+  'admin',
   'settings',
   'support',
 ];
@@ -38,9 +40,17 @@ function parseRouteFromLocation() {
 }
 
 function VerifAIApp() {
+  const { isAuthenticated } = useAuth();
   const [currentRoute, setCurrentRoute] = useState(parseRouteFromLocation);
   const [selectedResult, setSelectedResult] = useState(null);
   const [historySearchTerm, setHistorySearchTerm] = useState('');
+
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setSelectedResult(null);
+      setHistorySearchTerm('');
+    }
+  }, [isAuthenticated]);
 
   useEffect(() => {
     const onHashOrPop = () => {
@@ -103,6 +113,8 @@ function VerifAIApp() {
         return <AnalyticsPage onNavigate={navigateTo} />;
       case 'audit-logs':
         return <AuditLogsPage />;
+      case 'admin':
+        return <AdminPage onNavigate={navigateTo} />;
       case 'settings':
         return <SettingsPage />;
       case 'support':

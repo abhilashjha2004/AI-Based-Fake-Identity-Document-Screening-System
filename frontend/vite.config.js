@@ -1,13 +1,15 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
+const proxyTarget = process.env.VITE_PROXY_TARGET || 'http://localhost:8000';
+
 const apiProxy = {
   '/api': {
-    target: 'http://localhost:8000',
+    target: proxyTarget,
     changeOrigin: true,
   },
   '/health': {
-    target: 'http://localhost:8000',
+    target: proxyTarget,
     changeOrigin: true,
   },
 };

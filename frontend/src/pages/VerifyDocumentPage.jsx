@@ -128,9 +128,15 @@ export default function VerifyDocumentPage({ onNavigate, onOpenResult }) {
         };
 
       if (screeningResponse?.verdict) {
+        const verdict = screeningResponse.verdict;
         showToast({
-          type: 'success',
-          title: 'Screening Complete',
+          type: verdict === 'authentic' ? 'success' : verdict === 'fake' ? 'error' : 'warning',
+          title:
+            verdict === 'authentic'
+              ? 'Screening Complete — Authentic'
+              : verdict === 'fake'
+              ? 'Screening Complete — Potential Forgery Flagged'
+              : 'Screening Complete — Review Recommended',
           message: `Verification report ready for ${uploadedDoc.original_filename}.`,
         });
       } else {

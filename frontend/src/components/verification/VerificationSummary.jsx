@@ -18,14 +18,16 @@ export default function VerificationSummary({ record }) {
   const hasRiskScore = typeof effectiveRisk === 'number';
   const riskPercent = hasRiskScore ? Math.round(effectiveRisk * 100) : null;
 
+  const summary = record.assessment_summary || null;
   const overallLabelMap = {
-    verified: 'Verified',
-    suspicious: 'Potentially Suspicious',
-    review_required: 'Manual Review Required',
+    verified: 'Authentic-Looking (Low Risk)',
+    suspicious: 'Suspicious (High Risk)',
+    review_required: summary?.outcome_label || 'Flagged for Manual Review',
     failed: 'Processing Failed',
     processing: 'Processing',
     pending: 'Pending Screening',
   };
+  const overallLabel = summary?.outcome_label || overallLabelMap[statusKey] || 'Unknown';
 
   return (
     <div className="surface-card" style={{ padding: '20px 24px', marginBottom: '24px' }}>
@@ -59,7 +61,7 @@ export default function VerificationSummary({ record }) {
           <div style={{ marginTop: '4px', display: 'flex', alignItems: 'center', gap: '8px' }}>
             <StatusBadge statusKey={statusKey} />
             <span style={{ fontSize: '12px', color: 'var(--color-text-secondary)' }}>
-              {overallLabelMap[statusKey]}
+              {overallLabel}
             </span>
           </div>
         </div>
@@ -80,11 +82,20 @@ export default function VerificationSummary({ record }) {
           <div style={metaLabel}>Review Status</div>
           <div style={metaValue}>
             {record.has_screening_result
-              ? statusKey === 'verified'
+              ? summary?.manual_review_recommended
+                ? statusKey === 'review_required'
+                  ? 'Manual Review Recommended'
+                  : 'Flagged for Manual Review'
+                : statusKey === 'verified'
                 ? 'Automated Screening Complete'
                 : 'Flagged for Review'
               : 'Awaiting ML Worker Execution'}
           </div>
+          {record.has_screening_result && (summary?.ocr_confidence ?? record.ocr_confidence) != null && (
+            <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)', marginTop: '4px' }}>
+              OCR Confidence: <strong className="font-mono">{Math.round((summary?.ocr_confidence ?? record.ocr_confidence) * 100)}%</strong>
+            </div>
+          )}
         </div>
       </div>
 
