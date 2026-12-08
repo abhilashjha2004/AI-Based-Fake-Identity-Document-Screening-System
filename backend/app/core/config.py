@@ -1,6 +1,8 @@
+import json
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from functools import lru_cache
-from typing import List
+from typing import Any, List, Optional
 
 
 class Settings(BaseSettings):
@@ -28,10 +30,13 @@ class Settings(BaseSettings):
     CELERY_BROKER_URL: str = "redis://localhost:6379/0"
     CELERY_RESULT_BACKEND: str = "redis://localhost:6379/1"
 
-    # File Storage
+    # File Storage ("auto" backs up to MongoDB document_blobs when connected to MongoDB)
+    STORAGE_BACKEND: str = "auto"
     UPLOAD_DIR: str = "uploads"
     MAX_FILE_SIZE_MB: int = 10
-    ALLOWED_EXTENSIONS: List[str] = ["jpg", "jpeg", "png", "pdf"]
+    ALLOWED_EXTENSIONS: Any = ["jpg", "jpeg", "png", "pdf"]
+    S3_BUCKET: Optional[str] = None
+    S3_REGION: str = "ap-south-1"
 
     # ML Models
     ML_MODELS_DIR: str = "../ml/saved_models"
@@ -39,7 +44,37 @@ class Settings(BaseSettings):
     CLASSIFIER_MODEL_PATH: str = "../ml/saved_models/doc_classifier.pth"
 
     # CORS
-    CORS_ORIGINS: List[str] = ["http://localhost:3000", "http://localhost:5173"]
+    FRONTEND_URL: Optional[str] = None
+    CORS_ORIGIN_REGEX: Optional[str] = None
+    CORS_ORIGINS: Any = ["http://localhost:3000", "http://localhost:5173"]
+
+    @field_validator("CORS_ORIGINS", "ALLOWED_EXTENSIONS", mode="before")
+    @classmethod
+    def _parse_list_setting(cls, value: Any) -> List[str]:
+        if isinstance(value, list):
+            return [str(v).strip() for v in value if str(v).strip()]
+        if isinstance(value, str):
+            raw = value.strip()
+            if not raw:
+                return []
+            if raw.startswith("["):
+                try:
+                    parsed = json.loads(raw)
+                    if isinstance(parsed, list):
+                        return [str(v).strip() for v in parsed if str(v).strip()]
+                except json.JSONDecodeError:
+                    pass
+            return [part.strip() for part in raw.split(",") if part.strip()]
+        return []
+
+    def get_cors_origins(self) -> List[str]:
+        origins = [o.rstrip("/") for o in (self.CORS_ORIGINS or []) if o]
+        if self.FRONTEND_URL:
+            for item in self.FRONTEND_URL.split(","):
+                cleaned = item.strip().rstrip("/")
+                if cleaned and cleaned not in origins:
+                    origins.append(cleaned)
+        return origins
 
     model_config = SettingsConfigDict(
         env_file=".env",

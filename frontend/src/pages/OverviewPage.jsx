@@ -21,6 +21,7 @@ import { useAuth } from '../store/AuthContext';
 import { useApp } from '../store/AppContext';
 import { useToast } from '../components/common/Toast';
 import { documentService } from '../services/documentService';
+import { API_BASE_URL } from '../services/apiClient';
 import { computeKpis } from '../utils/analytics';
 import { resolveVerificationStatus, resolveRiskLevel } from '../utils/formatters';
 
@@ -179,9 +180,9 @@ export default function OverviewPage({ onNavigate, onOpenResult }) {
         >
           <ServerOff size={18} color="var(--color-warning)" />
           <div style={{ fontSize: '13px', color: 'var(--color-text)' }}>
-            <strong>Backend API is currently unreachable.</strong> Start the FastAPI server on{' '}
-            <code className="font-mono">http://localhost:8000</code> with MongoDB connected to load
-            live verification metrics and submit documents.
+            <strong>Backend API is currently unreachable.</strong> Verify that the FastAPI server at{' '}
+            <code className="font-mono">{API_BASE_URL || 'http://localhost:8000'}</code> is running
+            and connected to MongoDB to load live verification metrics and submit documents.
           </div>
         </div>
       )}

@@ -88,7 +88,19 @@ async def upload_document(
         document_type=document_type,
         status=DocumentStatus.PENDING,
     )
-    await db["documents"].insert_one(document.to_mongo())
+    await storage_service.persist_blob(
+        content=contents,
+        doc_id=document.id,
+        user_id=current_user_id,
+        stored_filename=stored_filename,
+        mime_type=file.content_type,
+        db=db,
+    )
+    try:
+        await db["documents"].insert_one(document.to_mongo())
+    except Exception:
+        await storage_service.delete_for_document(document.to_mongo(), db=db)
+        raise
     return document
 
 
@@ -140,9 +152,9 @@ async def get_document_file(
     if not doc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
 
-    file_path = Path(doc["file_path"])
-    if not file_path.exists():
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document file not found on disk")
+    file_path = await storage_service.ensure_local_file(doc, db=db)
+    if not file_path or not file_path.exists():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document file not found in storage")
 
     return FileResponse(
         path=str(file_path),
@@ -159,13 +171,13 @@ async def delete_document(
 ):
     """
     Delete a document.
-    - Removes the file from disk
+    - Removes local and cloud/MongoDB blob copies
     - Deletes the DB record (cascades to screening_results)
     """
     doc = await db["documents"].find_one({"_id": doc_id, "user_id": current_user_id})
     if not doc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
 
-    storage_service.delete(doc["file_path"])
+    await storage_service.delete_for_document(doc, db=db)
     await db["documents"].delete_one({"_id": doc_id})
     await db["screening_results"].delete_many({"document_id": doc_id})
