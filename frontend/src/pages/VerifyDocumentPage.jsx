@@ -145,7 +145,7 @@ export default function VerifyDocumentPage({ onNavigate, onOpenResult }) {
           title: 'Document Uploaded & Queued',
           message:
             screeningResponse?.message ||
-            'Document persisted to MongoDB. Automated ML worker inference is pending backend implementation.',
+            'Document persisted to storage. Automated screening result has not been generated yet.',
         });
       }
 

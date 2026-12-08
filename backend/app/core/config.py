@@ -1,5 +1,5 @@
 import json
-from pydantic import field_validator
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from functools import lru_cache
 from typing import Any, List, Optional
@@ -15,15 +15,24 @@ class Settings(BaseSettings):
     # API
     API_V1_PREFIX: str = "/api/v1"
 
-    # Security
-    SECRET_KEY: str = "change-this-in-production-use-openssl-rand-hex-32"
+    # Security (accepts SECRET_KEY or JWT_SECRET in production env)
+    SECRET_KEY: str = Field(
+        default="change-this-in-production-use-openssl-rand-hex-32",
+        validation_alias=AliasChoices("SECRET_KEY", "JWT_SECRET"),
+    )
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24  # 1 day
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
 
-    # Database (MongoDB)
-    MONGODB_URL: str = "mongodb://localhost:27017"
-    MONGODB_DB_NAME: str = "screening_db"
+    # Database (MongoDB — accepts MONGO_URI or MONGODB_URL, and MONGO_DB_NAME or MONGODB_DB_NAME)
+    MONGODB_URL: str = Field(
+        default="mongodb://localhost:27017",
+        validation_alias=AliasChoices("MONGO_URI", "MONGODB_URL"),
+    )
+    MONGODB_DB_NAME: str = Field(
+        default="screening_db",
+        validation_alias=AliasChoices("MONGO_DB_NAME", "MONGODB_DB_NAME"),
+    )
 
     # Redis / Celery
     REDIS_URL: str = "redis://localhost:6379"
@@ -45,8 +54,13 @@ class Settings(BaseSettings):
 
     # CORS
     FRONTEND_URL: Optional[str] = None
-    CORS_ORIGIN_REGEX: Optional[str] = None
-    CORS_ORIGINS: Any = ["http://localhost:3000", "http://localhost:5173"]
+    CORS_ORIGIN_REGEX: Optional[str] = r"https://verifai(?:-[a-z0-9-]+)?-abhilashjha2004-5226s-projects\.vercel\.app"
+    CORS_ORIGINS: Any = [
+        "http://localhost:3000",
+        "http://localhost:5173",
+        "https://verifai-puce.vercel.app",
+        "https://verifai-dw530f2sb-abhilashjha2004-5226s-projects.vercel.app",
+    ]
 
     @field_validator("CORS_ORIGINS", "ALLOWED_EXTENSIONS", mode="before")
     @classmethod

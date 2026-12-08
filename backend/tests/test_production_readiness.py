@@ -71,3 +71,56 @@ async def test_storage_service_restores_missing_ephemeral_file_from_mongodb_blob
     await storage.delete_for_document({"_id": "doc-1", "user_id": "user-1", "file_path": str(restored)}, db=mock_db)
     assert not restored.exists()
     mock_blobs.delete_one.assert_awaited_once_with({"_id": "doc-1", "user_id": "user-1"})
+
+
+def test_settings_supports_mongo_uri_and_jwt_secret_aliases(monkeypatch):
+    monkeypatch.setenv("MONGO_URI", "mongodb+srv://user:pass@cluster.example.net/?retryWrites=true")
+    monkeypatch.setenv("JWT_SECRET", "unit-test-secret-key-not-real")
+    monkeypatch.setenv("MONGO_DB_NAME", "verifai")
+
+    s = Settings()
+    assert s.MONGODB_URL.startswith("mongodb+srv://")
+    assert s.SECRET_KEY == "unit-test-secret-key-not-real"
+    assert s.MONGODB_DB_NAME == "verifai"
+
+    origins = s.get_cors_origins()
+    assert "https://verifai-puce.vercel.app" in origins
+    assert "https://verifai-dw530f2sb-abhilashjha2004-5226s-projects.vercel.app" in origins
+    assert "*" not in origins
+
+
+@pytest.mark.asyncio
+async def test_health_endpoint_checks_live_mongodb_ping(monkeypatch):
+    from fastapi.responses import JSONResponse
+    from app import main as main_mod
+
+    monkeypatch.setattr(main_mod.db_manager, "using_fallback", False)
+
+    # Healthy ping -> 200 dict
+    healthy_client = MagicMock()
+    healthy_client.admin.command = AsyncMock(return_value={"ok": 1})
+    monkeypatch.setattr(main_mod, "get_client", lambda: healthy_client)
+    res_ok = await main_mod.health()
+    assert res_ok["status"] == "healthy"
+    assert res_ok["connected"] is True
+
+    # Failed ping -> 503 JSONResponse
+    broken_client = MagicMock()
+    broken_client.admin.command = AsyncMock(side_effect=RuntimeError("atlas unreachable"))
+    monkeypatch.setattr(main_mod, "get_client", lambda: broken_client)
+    res_fail = await main_mod.health()
+    assert isinstance(res_fail, JSONResponse)
+    assert res_fail.status_code == 503
+
+    # Fallback mode in development -> 200 healthy; in production -> 503 unhealthy
+    monkeypatch.setattr(main_mod.db_manager, "using_fallback", True)
+    monkeypatch.setattr(main_mod.settings, "ENVIRONMENT", "development")
+    res_dev_fb = await main_mod.health()
+    assert res_dev_fb["status"] == "healthy"
+    assert res_dev_fb["connected"] is True
+
+    monkeypatch.setattr(main_mod.settings, "ENVIRONMENT", "production")
+    res_prod_fb = await main_mod.health()
+    assert isinstance(res_prod_fb, JSONResponse)
+    assert res_prod_fb.status_code == 503
+

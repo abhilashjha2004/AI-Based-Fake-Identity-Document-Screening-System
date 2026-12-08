@@ -20,12 +20,12 @@ services:
       - key: MONGODB_URL
         sync: false
       - key: MONGODB_DB_NAME
-        value: screening_db
+        value: verifai
       - key: STORAGE_BACKEND
         value: auto
       - key: FRONTEND_URL
-        sync: false
+        value: "https://verifai-puce.vercel.app"
       - key: CORS_ORIGINS
-        sync: false
+        value: "https://verifai-puce.vercel.app,https://verifai-dw530f2sb-abhilashjha2004-5226s-projects.vercel.app"
       - key: CORS_ORIGIN_REGEX
-        value: "https://.*\\.vercel\\.app"
+        value: "https://verifai(?:-[a-z0-9-]+)?-abhilashjha2004-5226s-projects\\.vercel\\.app"

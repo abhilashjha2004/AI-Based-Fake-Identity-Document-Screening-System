@@ -22,9 +22,11 @@ export function AuthProvider({ children }) {
       const profile = await authService.getMe();
       setUser(profile);
       return profile;
-    } catch {
-      clearStoredTokens();
-      setUser(null);
+    } catch (err) {
+      if (err?.status === 401 || err?.status === 403) {
+        clearStoredTokens();
+        setUser(null);
+      }
       return null;
     } finally {
       setIsLoading(false);

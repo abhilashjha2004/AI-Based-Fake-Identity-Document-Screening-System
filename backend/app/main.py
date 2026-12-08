@@ -1,13 +1,15 @@
 # Backend — FastAPI
 # Owner: Sumit Kumar Barnwal (core/auth/storage) + Ansh (screening/tasks/tests)
 
+import asyncio
 from contextlib import asynccontextmanager
 import logging
-from fastapi import FastAPI
+from fastapi import FastAPI, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.core.config import settings
-from app.core.database import init_db, close_mongo_connection, get_database, db_manager
+from app.core.database import init_db, close_mongo_connection, get_client, get_database, db_manager
 from app.api.routes.auth import router as auth_router, seed_demo_users
 from app.api.routes.documents import router as documents_router
 from app.api.routes.screening import router as screening_router
@@ -72,5 +74,50 @@ async def root():
 
 @app.get("/health")
 async def health():
-    db_label = "mongodb (local-fallback)" if db_manager.using_fallback else "mongodb"
-    return {"status": "healthy", "database": db_label}
+    if db_manager.using_fallback:
+        if settings.ENVIRONMENT.lower() == "production":
+            return JSONResponse(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                content={
+                    "status": "unhealthy",
+                    "database": "mongodb (local-fallback)",
+                    "database_name": settings.MONGODB_DB_NAME,
+                    "connected": False,
+                },
+            )
+        return {
+            "status": "healthy",
+            "database": "mongodb (local-fallback)",
+            "database_name": settings.MONGODB_DB_NAME,
+            "connected": True,
+        }
+
+    client = get_client()
+    if client is None:
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={
+                "status": "unhealthy",
+                "database": "mongodb (unavailable)",
+                "connected": False,
+            },
+        )
+
+    try:
+        await asyncio.wait_for(client.admin.command("ping"), timeout=12.0)
+        return {
+            "status": "healthy",
+            "database": "mongodb",
+            "database_name": settings.MONGODB_DB_NAME,
+            "connected": True,
+        }
+    except Exception as exc:
+        logger.warning(f"Healthcheck MongoDB ping failed: {exc}")
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={
+                "status": "unhealthy",
+                "database": "mongodb (unreachable)",
+                "connected": False,
+            },
+        )

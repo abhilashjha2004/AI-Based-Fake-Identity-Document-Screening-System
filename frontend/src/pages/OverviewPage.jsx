@@ -181,8 +181,10 @@ export default function OverviewPage({ onNavigate, onOpenResult }) {
           <ServerOff size={18} color="var(--color-warning)" />
           <div style={{ fontSize: '13px', color: 'var(--color-text)' }}>
             <strong>Backend API is currently unreachable.</strong> Verify that the FastAPI server at{' '}
-            <code className="font-mono">{API_BASE_URL || 'http://localhost:8000'}</code> is running
-            and connected to MongoDB to load live verification metrics and submit documents.
+            <code className="font-mono">
+              {API_BASE_URL || (import.meta.env.PROD ? 'VITE_API_URL (not configured)' : 'http://localhost:8000')}
+            </code>{' '}
+            is running and connected to MongoDB to load live verification metrics and submit documents.
           </div>
         </div>
       )}

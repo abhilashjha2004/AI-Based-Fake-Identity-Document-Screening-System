@@ -3,7 +3,13 @@
 const ACCESS_TOKEN_KEY = 'verifai_access_token';
 const REFRESH_TOKEN_KEY = 'verifai_refresh_token';
 
-export const API_BASE_URL = import.meta.env?.VITE_API_BASE_URL || '';
+export const API_BASE_URL = (
+  import.meta.env?.VITE_API_URL ||
+  import.meta.env?.VITE_API_BASE_URL ||
+  ''
+)
+  .trim()
+  .replace(/\/+$/, '');
 
 export function getStoredTokens() {
   try {

@@ -29,9 +29,14 @@ db_manager = MongoDBManager()
 def get_client() -> Optional[AsyncMongoClient]:
     """Return the global AsyncMongoClient instance, initializing if necessary."""
     if db_manager.client is None and AsyncMongoClient is not None and not db_manager.using_fallback:
+        is_atlas_or_prod = (
+            settings.MONGODB_URL.startswith("mongodb+srv://")
+            or settings.ENVIRONMENT.lower() == "production"
+        )
+        timeout_ms = 10000 if is_atlas_or_prod else 2500
         db_manager.client = AsyncMongoClient(
             settings.MONGODB_URL,
-            serverSelectionTimeoutMS=2500,
+            serverSelectionTimeoutMS=timeout_ms,
         )
         db_manager.db = db_manager.client[settings.MONGODB_DB_NAME]
     return db_manager.client
