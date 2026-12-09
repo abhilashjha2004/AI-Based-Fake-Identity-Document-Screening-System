@@ -120,6 +120,13 @@ class OCRExtractor:
                 try:
                     self.reader = RapidOCR(
                         params={
+                            "Global.max_side_len": 1024,
+                            "Global.use_cls": True,
+                            "Det.limit_side_len": 800,
+                            "Det.limit_type": "max",
+                            "Det.max_candidates": 250,
+                            "Cls.cls_batch_num": 1,
+                            "Rec.rec_batch_num": 1,
                             "EngineConfig.onnxruntime.intra_op_num_threads": 1,
                             "EngineConfig.onnxruntime.inter_op_num_threads": 1,
                             "EngineConfig.onnxruntime.enable_cpu_mem_arena": False,
@@ -190,10 +197,10 @@ class OCRExtractor:
             h, w = img.shape[:2]
             max_dim = max(h, w)
             if max_dim < 900:
-                scale = min(1.5, 1100.0 / max_dim)
+                scale = min(1.5, 1024.0 / max_dim)
                 img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-            elif max_dim > 1200:
-                scale = 1200.0 / max_dim
+            elif max_dim > 1024:
+                scale = 1024.0 / max_dim
                 img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
             return cv2.copyMakeBorder(
                 img, 24, 24, 24, 24, cv2.BORDER_CONSTANT, value=(255, 255, 255)
@@ -338,13 +345,26 @@ class OCRExtractor:
             if pdf_text.strip():
                 raw_text = pdf_text
                 engine_used = "pypdf"
+                if rendered_img is not None and hasattr(rendered_img, "close"):
+                    rendered_img.close()
             elif rendered_img is not None and self.active_engine is not None:
-                raw_text, ocr_results = self._run_ocr_on_image(rendered_img)
+                try:
+                    if max(rendered_img.size) > 1024:
+                        from PIL import Image
+                        rendered_img.thumbnail((1024, 1024), getattr(Image, "Resampling", Image).BILINEAR)
+                    raw_text, ocr_results = self._run_ocr_on_image(rendered_img)
+                finally:
+                    if hasattr(rendered_img, "close"):
+                        rendered_img.close()
+                    del rendered_img
         else:
             if self.active_engine is not None:
                 img_data = self.preprocess_image(image_path)
                 target = img_data if img_data is not None else str(path)
-                raw_text, ocr_results = self._run_ocr_on_image(target)
+                try:
+                    raw_text, ocr_results = self._run_ocr_on_image(target)
+                finally:
+                    del img_data, target
 
         ocr_meta: Dict[str, Any] = {}
         fields = self._parse_fields(

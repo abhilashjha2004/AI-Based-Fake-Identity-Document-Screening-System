@@ -87,8 +87,9 @@ class MLService:
             else None
         )
 
-        # Run OCR and forgery pipelines sequentially to avoid concurrent RAM spikes on 512MB containers
+        # Run OCR and forgery pipelines sequentially with inter-step memory trimming
         ocr_out = await ocr_service.extract_fields(image_path, document_type=hint or "unknown")
+        _trim_process_memory()
         forgery_out = await asyncio.to_thread(self.forgery_detector.predict, image_path)
 
         raw_text = ocr_out.get("raw_text", "")

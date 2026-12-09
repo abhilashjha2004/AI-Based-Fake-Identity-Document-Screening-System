@@ -260,7 +260,12 @@ class ForgeryDetectionPipeline:
                         except Exception:
                             pass
 
-                    ela = self._compute_ela_metrics(img)
+                    work_img = img
+                    if max(img.size) > 1280:
+                        work_img = img.convert("RGB")
+                        work_img.thumbnail((1280, 1280), getattr(Image, "Resampling", Image).BILINEAR)
+
+                    ela = self._compute_ela_metrics(work_img)
                     metadata_summary.update(ela)
                     # Continuous ELA score derived from actual pixel compression error distribution
                     ela_baseline = min(
@@ -286,7 +291,7 @@ class ForgeryDetectionPipeline:
                         ),
                     })
 
-                    quality = self._compute_quality_metrics(img, orig_size=(width, height))
+                    quality = self._compute_quality_metrics(work_img, orig_size=(width, height))
                     metadata_summary.update(quality)
                     low_res = width < 300 or height < 180
                     res_score = quality["quality_risk"]
@@ -304,7 +309,7 @@ class ForgeryDetectionPipeline:
 
                     if self.classical_model is not None and self._classical_module is not None:
                         try:
-                            feats = self._classical_module.extract_features(img)
+                            feats = self._classical_module.extract_features(work_img)
                             cls_prob = float(self.classical_model.predict_proba(feats[None])[0, 1])
                             risk_signals.append(cls_prob)
                             method = "classical_ml_plus_forensic_ela"
@@ -319,7 +324,7 @@ class ForgeryDetectionPipeline:
 
                     if self.model is not None:
                         import torch
-                        rgb = img.convert("RGB").resize((224, 224))
+                        rgb = work_img.convert("RGB").resize((224, 224))
                         arr = np.asarray(rgb, dtype="float32") / 255.0
                         tensor = torch.from_numpy(arr.transpose(2, 0, 1)).unsqueeze(0)
                         with torch.no_grad():
@@ -333,6 +338,10 @@ class ForgeryDetectionPipeline:
                             "score": round(cnn_prob, 4),
                             "description": "Deep CNN tampering score",
                         })
+
+                    if work_img is not img and hasattr(work_img, "close"):
+                        work_img.close()
+                    del work_img
             except ImportError as e:
                 logger.warning(f"PIL/NumPy unavailable for forensic check: {e}")
                 risk_signals.append(0.1)

@@ -9,6 +9,7 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import get_current_user_id
 from app.models.document import Document, DocumentStatus, DocumentType
+from app.services.ml_service import _trim_process_memory
 from app.services.storage_service import storage_service
 
 router = APIRouter()
@@ -65,7 +66,9 @@ async def _read_bounded_upload(file: UploadFile, max_bytes: int) -> bytes:
                 detail=f"File exceeds the maximum allowed size of {settings.MAX_FILE_SIZE_MB}MB",
             )
         chunks.append(chunk)
-    return b"".join(chunks)
+    joined = b"".join(chunks)
+    chunks.clear()
+    return joined
 
 
 # ──────────────────────────────────────────────────────
@@ -150,6 +153,8 @@ async def upload_document(
         raise
     finally:
         del contents
+        if document.file_size >= 1_000_000:
+            _trim_process_memory()
 
     return document
 
