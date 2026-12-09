@@ -201,8 +201,9 @@ export default function VerifyDocumentPage({ onNavigate, onOpenResult }) {
         >
           <ShieldAlert size={16} color="var(--color-warning)" />
           <span>
-            Backend server is offline. Submitting a document requires the FastAPI server and MongoDB
-            to be running.
+            {health.status === 'degraded'
+              ? `Backend database is currently unavailable (${health.database || 'disconnected'}). Document submission requires an active MongoDB connection.`
+              : 'Backend server is offline. Submitting a document requires the FastAPI server and MongoDB to be running.'}
           </span>
         </div>
       )}

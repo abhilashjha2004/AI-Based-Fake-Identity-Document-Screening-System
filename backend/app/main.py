@@ -4,12 +4,19 @@
 import asyncio
 from contextlib import asynccontextmanager
 import logging
-from fastapi import FastAPI, status
+from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from pymongo.errors import PyMongoError
 
 from app.core.config import settings
-from app.core.database import init_db, close_mongo_connection, get_client, get_database, db_manager
+from app.core.database import (
+    init_db,
+    close_mongo_connection,
+    get_database,
+    db_manager,
+    ping_database,
+)
 from app.api.routes.auth import router as auth_router, seed_demo_users
 from app.api.routes.documents import router as documents_router
 from app.api.routes.screening import router as screening_router
@@ -25,24 +32,29 @@ async def lifespan(app: FastAPI):
         logger.warning("SECURITY WARNING: Default SECRET_KEY detected in production environment.")
 
     try:
-        await init_db()
-        await seed_demo_users(get_database())
-        if settings.ENVIRONMENT.lower() == "production" and db_manager.using_fallback:
-            logger.warning("MongoDB connection unavailable in production; running on ephemeral local fallback.")
+        await init_db(max_attempts=3)
+        db = get_database()
+        if db is not None and not db_manager.last_error:
+            await seed_demo_users(db)
+        elif settings.ENVIRONMENT.lower() == "production":
+            logger.error(
+                "MongoDB unavailable at startup (error_type=%s); readiness endpoint /health/ready will report 503 until connected.",
+                db_manager.last_error,
+            )
     except Exception as e:
-        logger.warning(f"Database initialization at startup deferred: {e}")
+        logger.warning(f"Database initialization at startup deferred ({type(e).__name__})")
 
     try:
         ml_service.load_models()
     except Exception as e:
-        logger.warning(f"ML model initialization deferred: {e}")
+        logger.warning(f"ML model initialization deferred: {type(e).__name__}")
 
     yield
 
     try:
         await close_mongo_connection()
     except Exception as e:
-        logger.warning(f"Error closing MongoDB connection: {e}")
+        logger.warning(f"Error closing MongoDB connection: {type(e).__name__}")
 
 
 app = FastAPI(
@@ -51,6 +63,15 @@ app = FastAPI(
     version=settings.APP_VERSION,
     lifespan=lifespan,
 )
+
+
+@app.exception_handler(PyMongoError)
+async def pymongo_exception_handler(request: Request, exc: PyMongoError):
+    logger.warning(f"Database operation failed on {request.url.path} ({type(exc).__name__})")
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={"detail": "Database service is temporarily unavailable. Please try again."},
+    )
 
 app.add_middleware(
     CORSMiddleware,
@@ -74,51 +95,43 @@ async def root():
 
 @app.get("/health")
 async def health():
-    if db_manager.using_fallback:
-        if settings.ENVIRONMENT.lower() == "production":
-            return JSONResponse(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                content={
-                    "status": "unhealthy",
-                    "database": "mongodb (local-fallback)",
-                    "database_name": settings.MONGODB_DB_NAME,
-                    "connected": False,
-                    "reason": db_manager.last_error or "fallback_active",
-                },
-            )
+    """Application liveness + honest dependency summary (never masks DB failures)."""
+    db_status = await ping_database(timeout_seconds=6.0)
+    ml_ready = bool(getattr(ml_service, "_models_loaded", False))
+    all_healthy = bool(db_status["connected"] and ml_ready)
+    return {
+        "status": "healthy" if all_healthy else "degraded",
+        "app": "alive",
+        "database": db_status["database"],
+        "database_name": db_status["database_name"],
+        "connected": db_status["connected"],
+        "ml_ready": ml_ready,
+        "error_type": db_status["error_type"],
+    }
+
+
+@app.get("/health/ready")
+async def health_ready():
+    """Strict service & database readiness endpoint (HTTP 503 when MongoDB or ML is not ready)."""
+    db_status = await ping_database(timeout_seconds=12.0)
+    ml_ready = bool(getattr(ml_service, "_models_loaded", False))
+    if db_status["connected"] and ml_ready:
         return {
-            "status": "healthy",
-            "database": "mongodb (local-fallback)",
-            "database_name": settings.MONGODB_DB_NAME,
+            "status": "ready",
+            "database": db_status["database"],
+            "database_name": db_status["database_name"],
             "connected": True,
+            "ml_ready": True,
         }
 
-    client = get_client()
-    if client is None:
-        return JSONResponse(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            content={
-                "status": "unhealthy",
-                "database": "mongodb (unavailable)",
-                "connected": False,
-            },
-        )
-
-    try:
-        await asyncio.wait_for(client.admin.command("ping"), timeout=12.0)
-        return {
-            "status": "healthy",
-            "database": "mongodb",
-            "database_name": settings.MONGODB_DB_NAME,
-            "connected": True,
-        }
-    except Exception as exc:
-        logger.warning(f"Healthcheck MongoDB ping failed: {exc}")
-        return JSONResponse(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            content={
-                "status": "unhealthy",
-                "database": "mongodb (unreachable)",
-                "connected": False,
-            },
-        )
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={
+            "status": "not_ready",
+            "database": db_status["database"],
+            "database_name": db_status["database_name"],
+            "connected": db_status["connected"],
+            "ml_ready": ml_ready,
+            "error_type": db_status["error_type"],
+        },
+    )

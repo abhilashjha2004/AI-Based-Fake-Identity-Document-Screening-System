@@ -124,9 +124,13 @@ def test_full_auth_upload_screen_rescreen_delete_flow(tmp_path, monkeypatch):
     async def noop():
         return None
 
+    from app.core.database import db_manager
+
     monkeypatch.setattr(main_module, "init_db", noop)
     monkeypatch.setattr(main_module, "close_mongo_connection", noop)
     monkeypatch.setattr(main_module, "get_database", lambda: fake_db)
+    monkeypatch.setattr(db_manager, "using_fallback", True)
+    monkeypatch.setattr(db_manager, "db", fake_db)
 
     async def override_get_db():
         yield fake_db
