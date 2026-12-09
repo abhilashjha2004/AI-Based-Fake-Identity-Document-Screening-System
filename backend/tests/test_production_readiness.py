@@ -156,6 +156,33 @@ async def test_health_endpoint_checks_live_mongodb_ping(monkeypatch):
     assert isinstance(ready_prod_fb, JSONResponse)
     assert ready_prod_fb.status_code == 503
 
+    # /health stays bounded below Render's 5s probe timeout even when Atlas ping stalls
+    observed_timeouts = []
+
+    async def slow_ping(timeout_seconds: float = 10.0):
+        observed_timeouts.append(timeout_seconds)
+        return {
+            "connected": False,
+            "database": "mongodb (unreachable)",
+            "database_name": "verifai",
+            "error_type": "TimeoutError",
+        }
+
+    monkeypatch.setattr(main_mod, "ping_database", slow_ping)
+    res_fast = await main_mod.health()
+    assert res_fast["status"] == "degraded"
+    assert observed_timeouts == [2.5]
+
+    # Atlas TLS Network Access block produces a safe, non-credential diagnostic tag
+    from pymongo.errors import ServerSelectionTimeoutError
+
+    tls_err = ServerSelectionTimeoutError(
+        "SSL handshake failed: shard-00-00.mongodb.net:27017: [SSL: TLSV1_ALERT_INTERNAL_ERROR] tlsv1 alert internal error"
+    )
+    tag = db_mod._format_safe_error(tls_err)
+    assert "AtlasTLSBlocked_CheckNetworkAccess" in tag
+    assert "mongodb+srv" not in tag
+
 
 def test_mask_mongo_uri_redacts_credentials():
     from app.core.database import _mask_mongo_uri

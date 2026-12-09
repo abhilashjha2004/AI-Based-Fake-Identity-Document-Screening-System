@@ -50,16 +50,23 @@ def _is_production() -> bool:
 def _format_safe_error(exc: Exception) -> str:
     """Return a non-sensitive diagnostic tag without ever leaking URI credentials."""
     msg = str(exc)
+    lowered = msg.lower()
     if msg.startswith("MissingMongoURIInProduction"):
         return "MissingMongoURIInProduction"
     if type(exc).__name__ == "InvalidURI":
-        if "scheme" in msg.lower():
+        if "scheme" in lowered:
             return "InvalidURI:bad_scheme"
-        if "escaped" in msg.lower() or "rfc 3986" in msg.lower():
+        if "escaped" in lowered or "rfc 3986" in lowered:
             return "InvalidURI:unescaped_credentials"
-        if "empty host" in msg.lower():
+        if "empty host" in lowered:
             return "InvalidURI:empty_host"
         return "InvalidURI:malformed"
+    if "tlsv1_alert_internal_error" in lowered or "tlsv1 alert internal error" in lowered:
+        return f"{type(exc).__name__}:AtlasTLSBlocked_CheckNetworkAccess"
+    if "certificate verify failed" in lowered or "ssl handshake failed" in lowered:
+        return f"{type(exc).__name__}:TLSHandshakeFailed"
+    if "authentication failed" in lowered or "bad auth" in lowered:
+        return f"{type(exc).__name__}:AuthenticationFailed"
     return type(exc).__name__
 
 
@@ -198,7 +205,7 @@ async def ping_database(timeout_seconds: float = 10.0) -> Dict[str, Any]:
             "error_type": None,
         }
     except Exception as e:
-        err_name = type(e).__name__
+        err_name = _format_safe_error(e)
         db_manager.last_error = err_name
         logger.warning(f"MongoDB ping failed ({err_name})")
         return {
@@ -233,7 +240,7 @@ async def init_db(max_attempts: int = 3):
     last_err_name = "unknown"
     for attempt in range(1, max(1, max_attempts) + 1):
         try:
-            await asyncio.wait_for(client.admin.command("ping"), timeout=10.0)
+            await asyncio.wait_for(client.admin.command("ping"), timeout=11.0)
             await _ensure_indexes(db_manager.db)
             db_manager.last_error = None
             logger.info(
@@ -243,7 +250,7 @@ async def init_db(max_attempts: int = 3):
             )
             return
         except Exception as e:
-            last_err_name = type(e).__name__
+            last_err_name = _format_safe_error(e)
             db_manager.last_error = last_err_name
             logger.warning(
                 "MongoDB startup check failed on attempt %s/%s (%s) at %s",

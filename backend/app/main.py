@@ -95,8 +95,8 @@ async def root():
 
 @app.get("/health")
 async def health():
-    """Application liveness + honest dependency summary (never masks DB failures)."""
-    db_status = await ping_database(timeout_seconds=6.0)
+    """Application liveness + fast dependency summary (stays under Render's 5s probe timeout)."""
+    db_status = await ping_database(timeout_seconds=2.5)
     ml_ready = bool(getattr(ml_service, "_models_loaded", False))
     all_healthy = bool(db_status["connected"] and ml_ready)
     return {
