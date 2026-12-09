@@ -158,16 +158,18 @@ class ForgeryDetectionPipeline:
             "ela_quad_ratio": round(quad_ratio, 4),
         }
 
-    def _compute_quality_metrics(self, image) -> Dict[str, float]:
+    def _compute_quality_metrics(self, image, orig_size: Optional[tuple[int, int]] = None) -> Dict[str, float]:
         """Measure edge sharpness / blur and resolution quality from image pixels."""
         import numpy as np
 
-        width, height = image.size
-        gray = image.convert("L")
-        max_dim = max(width, height)
+        width, height = orig_size or image.size
+        cur_w, cur_h = image.size
+        max_dim = max(cur_w, cur_h)
         if max_dim > 800:
             scale = 800.0 / max_dim
-            gray = gray.resize((max(1, int(width * scale)), max(1, int(height * scale))))
+            gray = image.resize((max(1, int(cur_w * scale)), max(1, int(cur_h * scale)))).convert("L")
+        else:
+            gray = image.convert("L")
         arr = np.asarray(gray, dtype="float32")
         # 2D finite-difference Laplacian energy (measures crispness vs recapture blur)
         lap = (
@@ -251,6 +253,13 @@ class ForgeryDetectionPipeline:
                         ),
                     })
 
+                    # Downscale JPEG/oversized pixel decode before ELA/quality/feature extraction
+                    if path.suffix.lower() in (".jpg", ".jpeg") and max(width, height) > 1280:
+                        try:
+                            img.draft("RGB", (1280, 1280))
+                        except Exception:
+                            pass
+
                     ela = self._compute_ela_metrics(img)
                     metadata_summary.update(ela)
                     # Continuous ELA score derived from actual pixel compression error distribution
@@ -277,7 +286,7 @@ class ForgeryDetectionPipeline:
                         ),
                     })
 
-                    quality = self._compute_quality_metrics(img)
+                    quality = self._compute_quality_metrics(img, orig_size=(width, height))
                     metadata_summary.update(quality)
                     low_res = width < 300 or height < 180
                     res_score = quality["quality_risk"]

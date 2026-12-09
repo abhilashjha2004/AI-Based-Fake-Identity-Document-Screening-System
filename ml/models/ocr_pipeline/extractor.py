@@ -136,7 +136,21 @@ class OCRExtractor:
 
         try:
             import cv2
-            img = cv2.imread(str(path))
+            from PIL import Image
+
+            read_flag = cv2.IMREAD_COLOR
+            if path.suffix.lower() in (".jpg", ".jpeg"):
+                try:
+                    with Image.open(path) as meta_img:
+                        orig_max = max(meta_img.size)
+                    if orig_max > 3600 and hasattr(cv2, "IMREAD_REDUCED_COLOR_4"):
+                        read_flag = cv2.IMREAD_REDUCED_COLOR_4
+                    elif orig_max > 2000 and hasattr(cv2, "IMREAD_REDUCED_COLOR_2"):
+                        read_flag = cv2.IMREAD_REDUCED_COLOR_2
+                except Exception:
+                    pass
+
+            img = cv2.imread(str(path), read_flag)
             if img is None:
                 return None
             h, w = img.shape[:2]
@@ -181,9 +195,25 @@ class OCRExtractor:
         try:
             import pypdfium2 as pdfium
             pdf = pdfium.PdfDocument(str(pdf_path))
-            if len(pdf) > 0:
-                pil_img = pdf[0].render(scale=1.5).to_pil().convert("RGB")
-                return "", pil_img
+            try:
+                if len(pdf) > 0:
+                    page = pdf[0]
+                    try:
+                        pw, ph = page.get_size()
+                        scale = min(1.5, 1200.0 / max(float(pw), float(ph), 1.0))
+                        bitmap = page.render(scale=max(0.5, scale))
+                        try:
+                            pil_img = bitmap.to_pil().convert("RGB")
+                            return "", pil_img
+                        finally:
+                            if hasattr(bitmap, "close"):
+                                bitmap.close()
+                    finally:
+                        if hasattr(page, "close"):
+                            page.close()
+            finally:
+                if hasattr(pdf, "close"):
+                    pdf.close()
         except Exception as e:
             logger.info(f"PDF page rendering skipped: {e}")
 

@@ -5,6 +5,7 @@
 # ====================================================
 
 import asyncio
+import json
 import logging
 from pathlib import Path
 import sys
@@ -31,6 +32,8 @@ class MLService:
         self.classifier: Optional[DocumentClassifier] = None
         self.forgery_detector: Optional[ForgeryDetectionPipeline] = None
         self._models_loaded = False
+        self._ml_semaphore = asyncio.Semaphore(1)
+        self._worker_marker = "__VERIFAI_ML_RESULT__:"
 
     def _resolve_model_path(self, configured_path: str) -> Optional[str]:
         p = Path(configured_path)
@@ -39,19 +42,85 @@ class MLService:
         return str(p) if p.exists() else None
 
     def load_models(self) -> None:
+        if settings.ENVIRONMENT.lower() == "production":
+            # Keep web worker RSS (~70MB) lean on 512MB Render containers; models run in ml_worker subprocess.
+            self._models_loaded = True
+            return
         cls_path = self._resolve_model_path(settings.CLASSIFIER_MODEL_PATH)
         forgery_path = self._resolve_model_path(settings.FORGERY_MODEL_PATH)
         self.classifier = DocumentClassifier(model_path=cls_path)
         self.forgery_detector = ForgeryDetectionPipeline(model_path=forgery_path)
         self._models_loaded = True
 
+    async def analyze_document_isolated(
+        self,
+        image_path: str,
+        document_type_hint: Optional[str] = None,
+        timeout_seconds: float = 95.0,
+    ) -> Dict[str, Any]:
+        """Execute OCR/ML analysis inside an isolated subprocess so native C++ memory is freed on exit."""
+        backend_dir = str((_REPO_ROOT / "backend").resolve())
+        hint_arg = document_type_hint or ""
+        async with self._ml_semaphore:
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable,
+                "-m",
+                "app.services.ml_worker",
+                str(image_path),
+                hint_arg,
+                cwd=backend_dir,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            try:
+                stdout_bytes, stderr_bytes = await asyncio.wait_for(
+                    proc.communicate(),
+                    timeout=timeout_seconds,
+                )
+            except asyncio.TimeoutError:
+                proc.kill()
+                await proc.wait()
+                raise RuntimeError(f"ML worker timed out after {int(timeout_seconds)}s")
+
+        stdout_text = stdout_bytes.decode("utf-8", errors="replace")
+        if proc.returncode != 0:
+            err_tail = stderr_bytes.decode("utf-8", errors="replace").strip().splitlines()[-1:] or ["worker_failed"]
+            raise RuntimeError(f"ML worker exited with code {proc.returncode}: {err_tail[0][:240]}")
+
+        for line in reversed(stdout_text.splitlines()):
+            if line.startswith(self._worker_marker):
+                payload = line[len(self._worker_marker) :]
+                return json.loads(payload)
+
+        raise RuntimeError("ML worker completed without returning a structured result")
+
     async def analyze_document(
         self,
         image_path: str,
         document_type_hint: Optional[str] = None,
     ) -> Dict[str, Any]:
-        if not self._models_loaded:
-            self.load_models()
+        if settings.ENVIRONMENT.lower() == "production":
+            return await self.analyze_document_isolated(
+                image_path=image_path,
+                document_type_hint=document_type_hint,
+            )
+        async with self._ml_semaphore:
+            return await self._analyze_in_process(
+                image_path=image_path,
+                document_type_hint=document_type_hint,
+            )
+
+    async def _analyze_in_process(
+        self,
+        image_path: str,
+        document_type_hint: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        if not self._models_loaded or self.classifier is None or self.forgery_detector is None:
+            cls_path = self._resolve_model_path(settings.CLASSIFIER_MODEL_PATH)
+            forgery_path = self._resolve_model_path(settings.FORGERY_MODEL_PATH)
+            self.classifier = DocumentClassifier(model_path=cls_path)
+            self.forgery_detector = ForgeryDetectionPipeline(model_path=forgery_path)
+            self._models_loaded = True
 
         start = time.perf_counter()
         hint = (

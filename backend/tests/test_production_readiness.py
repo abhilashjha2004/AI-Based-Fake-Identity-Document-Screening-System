@@ -485,3 +485,30 @@ def test_upload_mime_aliases_empty_oversized_and_cors_on_server_errors(tmp_path,
         main_module.app.dependency_overrides.clear()
         storage_service.base_dir = orig_base
 
+
+@pytest.mark.asyncio
+async def test_ml_worker_subprocess_isolation_runs_cleanly(tmp_path):
+    from PIL import Image, ImageDraw, ImageFont
+    from app.services.ml_service import ml_service
+    from ml.models.ocr_pipeline.validator import compute_verhoeff_check_digit
+
+    base11 = "49911866524"
+    num = f"{base11}{compute_verhoeff_check_digit(base11)}"
+    spaced = f"{num[:4]} {num[4:8]} {num[8:]}"
+    card_path = tmp_path / "isolated_aadhaar.jpg"
+    img = Image.new("RGB", (1280, 800), (248, 250, 252))
+    draw = ImageDraw.Draw(img)
+    draw.text(
+        (60, 60),
+        f"GOVERNMENT OF INDIA\nUNIQUE IDENTIFICATION AUTHORITY\nTest Operator\nDOB: 01/01/1995\nMale\n{spaced}",
+        fill=(15, 23, 42),
+        font=ImageFont.load_default(size=30),
+        spacing=12,
+    )
+    img.save(card_path, format="JPEG", quality=92)
+
+    out = await ml_service.analyze_document_isolated(str(card_path), document_type_hint="aadhaar")
+    assert out["document_type"] == "aadhaar"
+    assert out["verdict"] == "authentic"
+    assert out["ocr_fields"].get("aadhaar_number") == spaced
+
