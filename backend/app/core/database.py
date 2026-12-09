@@ -47,6 +47,22 @@ def _is_production() -> bool:
     return settings.ENVIRONMENT.lower() == "production"
 
 
+def _format_safe_error(exc: Exception) -> str:
+    """Return a non-sensitive diagnostic tag without ever leaking URI credentials."""
+    msg = str(exc)
+    if msg.startswith("MissingMongoURIInProduction"):
+        return "MissingMongoURIInProduction"
+    if type(exc).__name__ == "InvalidURI":
+        if "scheme" in msg.lower():
+            return "InvalidURI:bad_scheme"
+        if "escaped" in msg.lower() or "rfc 3986" in msg.lower():
+            return "InvalidURI:unescaped_credentials"
+        if "empty host" in msg.lower():
+            return "InvalidURI:empty_host"
+        return "InvalidURI:malformed"
+    return type(exc).__name__
+
+
 def _validate_mongo_uri() -> None:
     uri = (settings.MONGODB_URL or "").strip()
     if not uri:
@@ -152,7 +168,7 @@ async def ping_database(timeout_seconds: float = 10.0) -> Dict[str, Any]:
     try:
         client = get_client()
     except Exception as e:
-        err_name = "MissingMongoURIInProduction" if str(e).startswith("MissingMongoURIInProduction") else type(e).__name__
+        err_name = _format_safe_error(e)
         db_manager.last_error = err_name
         return {
             "connected": False,
@@ -202,7 +218,7 @@ async def init_db(max_attempts: int = 3):
     try:
         client = get_client()
     except Exception as e:
-        err_name = "MissingMongoURIInProduction" if str(e).startswith("MissingMongoURIInProduction") else type(e).__name__
+        err_name = _format_safe_error(e)
         db_manager.last_error = err_name
         logger.warning(f"MongoDB client configuration failed ({err_name}) for {_mask_mongo_uri(settings.MONGODB_URL)}")
         if not _is_production():

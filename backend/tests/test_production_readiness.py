@@ -94,6 +94,17 @@ def test_settings_supports_mongo_uri_and_jwt_secret_aliases(monkeypatch):
     s_empty_primary = Settings()
     assert s_empty_primary.MONGODB_URL == "mongodb+srv://user:pass@fallback.example.net/"
 
+    # Surrounding quotes, KEY= prefix, and unescaped password characters are normalized safely
+    monkeypatch.setenv("MONGO_URI", '"MONGO_URI=mongodb+srv://alice:p@ss#1@cluster.example.net/verifai"')
+    s_norm = Settings()
+    assert s_norm.MONGODB_URL == "mongodb+srv://alice:p%40ss%231@cluster.example.net/verifai"
+
+    # Placeholder/invalid value in one alias does not shadow valid URI in the other
+    monkeypatch.setenv("MONGO_URI", "your-mongo-uri-here")
+    monkeypatch.setenv("MONGODB_URL", "mongodb+srv://alice:pass@cluster.example.net/verifai")
+    s_skip_bad = Settings()
+    assert s_skip_bad.MONGODB_URL == "mongodb+srv://alice:pass@cluster.example.net/verifai"
+
 
 @pytest.mark.asyncio
 async def test_health_endpoint_checks_live_mongodb_ping(monkeypatch):

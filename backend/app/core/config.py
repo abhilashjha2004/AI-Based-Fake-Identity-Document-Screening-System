@@ -1,9 +1,41 @@
 import json
 import os
+import re
+from urllib.parse import quote_plus, unquote
 from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from functools import lru_cache
 from typing import Any, List, Optional
+
+
+def _normalize_mongo_uri(raw_uri: str) -> str:
+    """Safely normalize common Render/Vercel dashboard copy-paste issues in MongoDB URIs."""
+    uri = str(raw_uri or "").strip()
+    if not uri:
+        return ""
+
+    # Strip accidental surrounding quotes pasted into env UI
+    if (uri.startswith('"') and uri.endswith('"')) or (uri.startswith("'") and uri.endswith("'")):
+        uri = uri[1:-1].strip()
+
+    # Strip accidental KEY= prefix pasted into value field
+    for prefix in ("MONGO_URI=", "MONGODB_URL="):
+        if uri.startswith(prefix):
+            uri = uri[len(prefix) :].strip()
+            if (uri.startswith('"') and uri.endswith('"')) or (uri.startswith("'") and uri.endswith("'")):
+                uri = uri[1:-1].strip()
+
+    # Normalize unescaped characters in userinfo syntactically (zero DNS lookups)
+    m = re.match(r"^(mongodb(?:\+srv)?://)([^:/@?#]+):(.+)@([A-Za-z0-9.\-:,\[\]]+(?:[/?].*)?)$", uri)
+    if m:
+        scheme, user, password, rest = m.groups()
+        # Only re-encode if password contains unescaped RFC-3986 reserved characters
+        if re.search(r"[^A-Za-z0-9\-._~%]", password):
+            encoded_user = quote_plus(unquote(user))
+            encoded_pass = quote_plus(unquote(password))
+            return f"{scheme}{encoded_user}:{encoded_pass}@{rest}"
+
+    return uri
 
 
 class Settings(BaseSettings):
@@ -93,12 +125,20 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _prefer_non_empty_env_aliases(self) -> "Settings":
-        """Ensure an empty string in one alias (e.g. MONGO_URI='') does not shadow a populated sibling."""
-        if not str(self.MONGODB_URL or "").strip():
-            fallback_uri = os.getenv("MONGO_URI", "").strip() or os.getenv("MONGODB_URL", "").strip()
-            self.MONGODB_URL = fallback_uri or "mongodb://localhost:27017"
-        else:
-            self.MONGODB_URL = str(self.MONGODB_URL).strip()
+        """Ensure an empty string in one alias does not shadow a valid sibling and normalize Mongo URI."""
+        candidates = [
+            _normalize_mongo_uri(self.MONGODB_URL or ""),
+            _normalize_mongo_uri(os.getenv("MONGO_URI", "")),
+            _normalize_mongo_uri(os.getenv("MONGODB_URL", "")),
+        ]
+        chosen_uri = ""
+        for cand in candidates:
+            if cand and cand.startswith(("mongodb://", "mongodb+srv://")):
+                chosen_uri = cand
+                break
+        if not chosen_uri:
+            chosen_uri = next((c for c in candidates if c), "")
+        self.MONGODB_URL = chosen_uri or "mongodb://localhost:27017"
 
         if not str(self.SECRET_KEY or "").strip():
             fallback_secret = os.getenv("SECRET_KEY", "").strip() or os.getenv("JWT_SECRET", "").strip()
