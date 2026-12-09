@@ -14,6 +14,39 @@ from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
+_ORT_PATCHED = False
+
+
+def _configure_lean_onnxruntime() -> None:
+    """Force low-memory single-thread SessionOptions across all ONNXRuntime sessions."""
+    global _ORT_PATCHED
+    if _ORT_PATCHED:
+        return
+    try:
+        import onnxruntime as ort
+
+        if hasattr(ort, "set_default_logger_severity"):
+            ort.set_default_logger_severity(3)
+        orig_session = ort.InferenceSession
+
+        def _lean_session(path_or_bytes, sess_options=None, providers=None, **kwargs):
+            so = sess_options if sess_options is not None else ort.SessionOptions()
+            so.intra_op_num_threads = 1
+            so.inter_op_num_threads = 1
+            so.enable_cpu_mem_arena = False
+            so.enable_mem_pattern = False
+            return orig_session(
+                path_or_bytes,
+                sess_options=so,
+                providers=providers or ["CPUExecutionProvider"],
+                **kwargs,
+            )
+
+        ort.InferenceSession = _lean_session
+        _ORT_PATCHED = True
+    except Exception as e:
+        logger.info(f"ONNXRuntime lean session config skipped: {e}")
+
 DOCUMENT_FIELDS = {
     "aadhaar": ["name", "dob", "gender", "aadhaar_number", "address"],
     "pan": ["name", "father_name", "dob", "pan_number"],
@@ -81,16 +114,7 @@ class OCRExtractor:
 
     def _init_engine(self) -> None:
         if self.engine in ("auto", "rapidocr"):
-            try:
-                from rapidocr_onnxruntime import RapidOCR
-                try:
-                    self.reader = RapidOCR(intra_op_num_threads=1, inter_op_num_threads=1)
-                except TypeError:
-                    self.reader = RapidOCR()
-                self.active_engine = "rapidocr"
-                return
-            except Exception as e:
-                logger.info(f"rapidocr_onnxruntime unavailable: {e}")
+            _configure_lean_onnxruntime()
             try:
                 from rapidocr import RapidOCR
                 try:
@@ -107,6 +131,16 @@ class OCRExtractor:
                 return
             except Exception as e:
                 logger.info(f"rapidocr unavailable: {e}")
+            try:
+                from rapidocr_onnxruntime import RapidOCR
+                try:
+                    self.reader = RapidOCR(intra_op_num_threads=1, inter_op_num_threads=1)
+                except TypeError:
+                    self.reader = RapidOCR()
+                self.active_engine = "rapidocr"
+                return
+            except Exception as e:
+                logger.info(f"rapidocr_onnxruntime unavailable: {e}")
 
         if self.engine in ("auto", "easyocr"):
             try:
