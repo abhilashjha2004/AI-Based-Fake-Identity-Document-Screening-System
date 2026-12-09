@@ -60,10 +60,9 @@ class MLService:
             else None
         )
 
-        ocr_out, forgery_out = await asyncio.gather(
-            ocr_service.extract_fields(image_path, document_type=hint or "unknown"),
-            asyncio.to_thread(self.forgery_detector.predict, image_path),
-        )
+        # Run OCR and forgery pipelines sequentially to avoid concurrent RAM spikes on 512MB containers
+        ocr_out = await ocr_service.extract_fields(image_path, document_type=hint or "unknown")
+        forgery_out = await asyncio.to_thread(self.forgery_detector.predict, image_path)
 
         raw_text = ocr_out.get("raw_text", "")
         cls_out = await asyncio.to_thread(
@@ -74,12 +73,16 @@ class MLService:
         )
         detected_type = hint or cls_out.get("document_type", "unknown")
 
-        # Check whether OCR text contradicts selected ID category (e.g. non-ID receipt uploaded)
-        cls_unhinted = await asyncio.to_thread(
-            self.classifier.classify,
-            image_path,
-            raw_text,
-            None,
+        # Check whether OCR text contradicts selected ID category (reuse cls_out when unhinted)
+        cls_unhinted = (
+            cls_out
+            if not hint
+            else await asyncio.to_thread(
+                self.classifier.classify,
+                image_path,
+                raw_text,
+                None,
+            )
         )
         unhinted_scores = cls_unhinted.get("all_scores", {})
         max_unhinted_score = max(unhinted_scores.values()) if unhinted_scores else 0.0

@@ -4,6 +4,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 import logging
+import re
 from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -71,6 +72,34 @@ async def pymongo_exception_handler(request: Request, exc: PyMongoError):
     return JSONResponse(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         content={"detail": "Database service is temporarily unavailable. Please try again."},
+    )
+
+
+def _cors_headers_for_request(request: Request) -> dict[str, str]:
+    """Attach validated CORS headers on outermost 500 responses without using wildcard origins."""
+    origin = (request.headers.get("origin") or "").strip().rstrip("/")
+    if not origin:
+        return {}
+    allowed_origins = settings.get_cors_origins()
+    regex = settings.CORS_ORIGIN_REGEX
+    is_allowed = origin in allowed_origins or (bool(regex) and bool(re.fullmatch(regex, origin)))
+    if not is_allowed:
+        return {}
+    return {
+        "Access-Control-Allow-Origin": origin,
+        "Access-Control-Allow-Credentials": "true",
+        "Vary": "Origin",
+    }
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    """Ensure unexpected server errors preserve validated CORS headers and return safe JSON."""
+    logger.exception(f"Unhandled error on {request.method} {request.url.path}: {type(exc).__name__}")
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content={"detail": "An internal server error occurred while processing the request."},
+        headers=_cors_headers_for_request(request),
     )
 
 app.add_middleware(

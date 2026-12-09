@@ -64,6 +64,9 @@ function sanitizeErrorMessage(status, detail) {
   if (status === 409) return detail || 'A conflicting record already exists.';
   if (status === 413) return detail || 'Uploaded file exceeds the 10 MB maximum size limit.';
   if (status === 415) return detail || 'Unsupported file format. Accepted formats: JPEG, PNG, PDF.';
+  if (status === 502 || status === 503 || status === 504 || status === 520) {
+    return detail || 'The verification server restarted or timed out while handling the request. Please retry.';
+  }
   if (status >= 500) return 'The verification server encountered an internal error. Please try again.';
   if (typeof detail === 'string' && detail.trim()) return detail;
   if (Array.isArray(detail) && detail[0]?.msg) return detail[0].msg;
@@ -211,58 +214,90 @@ export async function apiFetchBlob(path, options = {}) {
 }
 
 /**
- * Performs multipart file upload with real browser XHR progress and cancellation.
+ * Performs multipart file upload with real browser XHR progress, 401 token refresh, and cancellation.
  */
-export function uploadFileWithProgress(path, formData, { onProgress, onRegisterCancel } = {}) {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', `${API_BASE_URL}${path}`);
+export async function uploadFileWithProgress(
+  path,
+  formData,
+  { onProgress, onRegisterCancel, retryOnUnauthorized = true } = {}
+) {
+  const sendOnce = () =>
+    new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `${API_BASE_URL}${path}`);
+      xhr.timeout = 120000;
 
-    const { accessToken } = getStoredTokens();
-    if (accessToken) {
-      xhr.setRequestHeader('Authorization', `Bearer ${accessToken}`);
+      const { accessToken } = getStoredTokens();
+      if (accessToken) {
+        xhr.setRequestHeader('Authorization', `Bearer ${accessToken}`);
+      }
+
+      if (typeof onRegisterCancel === 'function') {
+        onRegisterCancel(() => xhr.abort());
+      }
+
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable && typeof onProgress === 'function') {
+          const percent = Math.round((event.loaded / event.total) * 100);
+          onProgress(percent);
+        }
+      };
+
+      xhr.onload = () => {
+        let data = null;
+        try {
+          data = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+        } catch {
+          data = null;
+        }
+
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(data);
+        } else {
+          reject(new ApiError(sanitizeErrorMessage(xhr.status, data?.detail), xhr.status));
+        }
+      };
+
+      xhr.ontimeout = () => {
+        reject(
+          new ApiError(
+            'Upload timed out while waiting for the verification server. Please retry.',
+            0,
+            'TIMEOUT_ERROR'
+          )
+        );
+      };
+
+      xhr.onerror = () => {
+        reject(
+          new ApiError(
+            'Unable to reach the upload server. Check backend connectivity.',
+            0,
+            'NETWORK_ERROR'
+          )
+        );
+      };
+
+      xhr.onabort = () => {
+        reject(new ApiError('Upload cancelled by user.', 0, 'ABORTED'));
+      };
+
+      xhr.send(formData);
+    });
+
+  try {
+    return await sendOnce();
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401 && retryOnUnauthorized) {
+      const newToken = await attemptTokenRefresh();
+      if (newToken) {
+        return uploadFileWithProgress(path, formData, {
+          onProgress,
+          onRegisterCancel,
+          retryOnUnauthorized: false,
+        });
+      }
     }
-
-    if (typeof onRegisterCancel === 'function') {
-      onRegisterCancel(() => xhr.abort());
-    }
-
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable && typeof onProgress === 'function') {
-        const percent = Math.round((event.loaded / event.total) * 100);
-        onProgress(percent);
-      }
-    };
-
-    xhr.onload = () => {
-      let data = null;
-      try {
-        data = xhr.responseText ? JSON.parse(xhr.responseText) : null;
-      } catch {
-        data = null;
-      }
-
-      if (xhr.status >= 200 && xhr.status < 300) {
-        resolve(data);
-      } else {
-        reject(new ApiError(sanitizeErrorMessage(xhr.status, data?.detail), xhr.status));
-      }
-    };
-
-    xhr.onerror = () => {
-      reject(
-        new ApiError(
-          'Unable to reach the upload server. Check backend connectivity.',
-          0,
-          'NETWORK_ERROR'
-        )
-      );
-    };
-
-    xhr.onabort = () => {
-      reject(new ApiError('Upload cancelled by user.', 0, 'ABORTED'));
-    };
-
-    xhr.send(formData);
-  });
+    throw err;
+  }
 }

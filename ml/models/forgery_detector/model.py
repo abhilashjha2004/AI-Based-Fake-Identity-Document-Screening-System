@@ -124,7 +124,13 @@ class ForgeryDetectionPipeline:
         import numpy as np
         from PIL import Image, ImageChops
 
+        # Downscale large camera images before ELA float32 diffing to stay well inside 512MB RAM limits.
         rgb = image.convert("RGB")
+        if max(rgb.size) > 1280:
+            rgb = rgb.copy()
+            resample = getattr(Image, "Resampling", Image).BILINEAR
+            rgb.thumbnail((1280, 1280), resample)
+
         buf = io.BytesIO()
         rgb.save(buf, format="JPEG", quality=90)
         buf.seek(0)
@@ -143,6 +149,7 @@ class ForgeryDetectionPipeline:
         ]
         quad_std = float(np.std(quads))
         quad_ratio = float((max(quads) + 1e-5) / (min(quads) + 1e-5))
+        del arr, diff, rgb
 
         return {
             "ela_mean": round(mean_diff, 4),

@@ -395,3 +395,93 @@ def test_real_local_mongodb_end_to_end(tmp_path, monkeypatch):
         db_manager.using_fallback = False
         db_manager.indexes_initialized = False
 
+
+def test_upload_mime_aliases_empty_oversized_and_cors_on_server_errors(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    import app.main as main_module
+    from app.core.database import db_manager, get_db, settings
+    from app.core.local_db import LocalMongoDatabase
+    from app.services.storage_service import storage_service
+
+    fake_db = LocalMongoDatabase(storage_path=tmp_path / "upload_err_db.json")
+    orig_base = storage_service.base_dir
+    storage_service.base_dir = tmp_path / "uploads"
+    storage_service.base_dir.mkdir(parents=True, exist_ok=True)
+
+    async def noop(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(main_module, "init_db", noop)
+    monkeypatch.setattr(main_module, "close_mongo_connection", noop)
+    monkeypatch.setattr(main_module, "get_database", lambda: fake_db)
+    monkeypatch.setattr(db_manager, "using_fallback", True)
+    monkeypatch.setattr(db_manager, "db", fake_db)
+    monkeypatch.setattr(settings, "MAX_FILE_SIZE_MB", 1)
+
+    async def override_get_db():
+        yield fake_db
+
+    main_module.app.dependency_overrides[get_db] = override_get_db
+    origin = "https://verifai-puce.vercel.app"
+    try:
+        with TestClient(main_module.app, raise_server_exceptions=False) as client:
+            tok = client.post("/api/v1/auth/demo", json={"role": "user"}).json()["access_token"]
+            headers = {"Authorization": f"Bearer {tok}", "Origin": origin}
+
+            # Alias MIME image/jpg succeeds cleanly with CORS header
+            res_jpg = client.post(
+                "/api/v1/documents/upload",
+                headers=headers,
+                data={"document_type": "aadhaar"},
+                files={"file": ("card.jpg", b"\xff\xd8\xff\xe0" + b"0" * 64, "image/jpg")},
+            )
+            assert res_jpg.status_code == 201
+            assert res_jpg.headers.get("access-control-allow-origin") == origin
+
+            # application/octet-stream with .png extension succeeds cleanly
+            res_oct = client.post(
+                "/api/v1/documents/upload",
+                headers=headers,
+                data={"document_type": "pan"},
+                files={"file": ("pan.png", b"\x89PNG\r\n\x1a\n" + b"0" * 64, "application/octet-stream")},
+            )
+            assert res_oct.status_code == 201
+
+            # Empty upload returns 400 with CORS header
+            res_empty = client.post(
+                "/api/v1/documents/upload",
+                headers=headers,
+                files={"file": ("empty.png", b"", "image/png")},
+            )
+            assert res_empty.status_code == 400
+            assert res_empty.headers.get("access-control-allow-origin") == origin
+
+            # Oversized upload returns 413 with CORS header
+            res_big = client.post(
+                "/api/v1/documents/upload",
+                headers=headers,
+                files={"file": ("huge.jpg", b"\xff\xd8\xff\xe0" + b"x" * (1024 * 1024 + 32), "image/jpeg")},
+            )
+            assert res_big.status_code == 413
+            assert res_big.headers.get("access-control-allow-origin") == origin
+
+            # Unexpected internal RuntimeError in persist_blob still includes CORS header & cleans disk
+            async def boom(*args, **kwargs):
+                raise RuntimeError("simulated unexpected storage failure")
+
+            before_files = set(storage_service.base_dir.rglob("*"))
+            monkeypatch.setattr(storage_service, "persist_blob", boom)
+            res_err = client.post(
+                "/api/v1/documents/upload",
+                headers=headers,
+                files={"file": ("card2.jpg", b"\xff\xd8\xff\xe0" + b"0" * 64, "image/jpeg")},
+            )
+            assert res_err.status_code == 500
+            assert res_err.headers.get("access-control-allow-origin") == origin
+            after_files = {p for p in storage_service.base_dir.rglob("*") if p.is_file()}
+            before_file_only = {p for p in before_files if p.is_file()}
+            assert after_files == before_file_only
+    finally:
+        main_module.app.dependency_overrides.clear()
+        storage_service.base_dir = orig_base
+

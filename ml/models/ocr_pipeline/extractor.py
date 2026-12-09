@@ -83,14 +83,26 @@ class OCRExtractor:
         if self.engine in ("auto", "rapidocr"):
             try:
                 from rapidocr_onnxruntime import RapidOCR
-                self.reader = RapidOCR()
+                try:
+                    self.reader = RapidOCR(intra_op_num_threads=1, inter_op_num_threads=1)
+                except TypeError:
+                    self.reader = RapidOCR()
                 self.active_engine = "rapidocr"
                 return
             except Exception as e:
                 logger.info(f"rapidocr_onnxruntime unavailable: {e}")
             try:
                 from rapidocr import RapidOCR
-                self.reader = RapidOCR()
+                try:
+                    self.reader = RapidOCR(
+                        params={
+                            "EngineConfig.onnxruntime.intra_op_num_threads": 1,
+                            "EngineConfig.onnxruntime.inter_op_num_threads": 1,
+                            "EngineConfig.onnxruntime.enable_cpu_mem_arena": False,
+                        }
+                    )
+                except Exception:
+                    self.reader = RapidOCR()
                 self.active_engine = "rapidocr"
                 return
             except Exception as e:
@@ -132,8 +144,8 @@ class OCRExtractor:
             if max_dim < 900:
                 scale = min(1.5, 1100.0 / max_dim)
                 img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-            elif max_dim > 1500:
-                scale = 1400.0 / max_dim
+            elif max_dim > 1200:
+                scale = 1200.0 / max_dim
                 img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
             return cv2.copyMakeBorder(
                 img, 24, 24, 24, 24, cv2.BORDER_CONSTANT, value=(255, 255, 255)
@@ -170,7 +182,7 @@ class OCRExtractor:
             import pypdfium2 as pdfium
             pdf = pdfium.PdfDocument(str(pdf_path))
             if len(pdf) > 0:
-                pil_img = pdf[0].render(scale=2.0).to_pil().convert("RGB")
+                pil_img = pdf[0].render(scale=1.5).to_pil().convert("RGB")
                 return "", pil_img
         except Exception as e:
             logger.info(f"PDF page rendering skipped: {e}")

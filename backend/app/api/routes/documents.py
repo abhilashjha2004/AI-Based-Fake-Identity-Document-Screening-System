@@ -15,9 +15,57 @@ router = APIRouter()
 
 ALLOWED_MIME_TYPES = {
     "image/jpeg": "jpg",
+    "image/jpg": "jpg",
+    "image/pjpeg": "jpg",
     "image/png": "png",
+    "image/x-png": "png",
     "application/pdf": "pdf",
+    "application/x-pdf": "pdf",
 }
+
+EXTENSION_MIME_FALLBACK = {
+    ".jpg": ("image/jpeg", "jpg"),
+    ".jpeg": ("image/jpeg", "jpg"),
+    ".png": ("image/png", "png"),
+    ".pdf": ("application/pdf", "pdf"),
+}
+
+
+def _resolve_upload_mime_and_ext(content_type: str | None, filename: str | None) -> tuple[str, str]:
+    normalized_ct = (content_type or "").split(";")[0].strip().lower()
+    if normalized_ct in ALLOWED_MIME_TYPES:
+        ext = ALLOWED_MIME_TYPES[normalized_ct]
+        canonical_ct = "image/jpeg" if ext == "jpg" else ("image/png" if ext == "png" else "application/pdf")
+        return canonical_ct, ext
+
+    if normalized_ct in ("", "application/octet-stream", "binary/octet-stream") and filename:
+        suffix = Path(filename).suffix.lower()
+        if suffix in EXTENSION_MIME_FALLBACK:
+            return EXTENSION_MIME_FALLBACK[suffix]
+
+    raise HTTPException(
+        status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+        detail=f"Unsupported file type: {content_type}. Allowed: JPEG, PNG, PDF",
+    )
+
+
+async def _read_bounded_upload(file: UploadFile, max_bytes: int) -> bytes:
+    """Read UploadFile in chunks so oversized files fail fast without exhausting worker RAM."""
+    chunks: list[bytes] = []
+    total = 0
+    chunk_size = 1024 * 1024
+    while True:
+        chunk = await file.read(chunk_size)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(
+                status_code=getattr(status, "HTTP_413_CONTENT_TOO_LARGE", 413),
+                detail=f"File exceeds the maximum allowed size of {settings.MAX_FILE_SIZE_MB}MB",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 # ──────────────────────────────────────────────────────
@@ -61,21 +109,20 @@ async def upload_document(
     - Saves file via StorageService with a UUID filename
     - Creates Document record in DB with status=PENDING
     """
-    if file.content_type not in ALLOWED_MIME_TYPES:
+    canonical_mime, ext = _resolve_upload_mime_and_ext(file.content_type, file.filename)
+    max_bytes = settings.MAX_FILE_SIZE_MB * 1024 * 1024
+
+    try:
+        contents = await _read_bounded_upload(file, max_bytes)
+    finally:
+        await file.close()
+
+    if not contents:
         raise HTTPException(
-            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
-            detail=f"Unsupported file type: {file.content_type}. Allowed: JPEG, PNG, PDF",
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded file is empty.",
         )
 
-    contents = await file.read()
-    size_mb = len(contents) / (1024 * 1024)
-    if size_mb > settings.MAX_FILE_SIZE_MB:
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"File too large: {size_mb:.1f}MB. Maximum allowed: {settings.MAX_FILE_SIZE_MB}MB",
-        )
-
-    ext = ALLOWED_MIME_TYPES[file.content_type]
     stored_filename, file_path = await storage_service.save(contents, current_user_id, ext)
 
     document = Document(
@@ -84,23 +131,26 @@ async def upload_document(
         stored_filename=stored_filename,
         file_path=file_path,
         file_size=len(contents),
-        mime_type=file.content_type,
+        mime_type=canonical_mime,
         document_type=document_type,
         status=DocumentStatus.PENDING,
     )
-    await storage_service.persist_blob(
-        content=contents,
-        doc_id=document.id,
-        user_id=current_user_id,
-        stored_filename=stored_filename,
-        mime_type=file.content_type,
-        db=db,
-    )
     try:
+        await storage_service.persist_blob(
+            content=contents,
+            doc_id=document.id,
+            user_id=current_user_id,
+            stored_filename=stored_filename,
+            mime_type=canonical_mime,
+            db=db,
+        )
         await db["documents"].insert_one(document.to_mongo())
     except Exception:
         await storage_service.delete_for_document(document.to_mongo(), db=db)
         raise
+    finally:
+        del contents
+
     return document
 
 
